@@ -42,6 +42,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
 
   AudibleAlert.engageBrakehold: ("engage_brakehold.wav", 1, MAX_VOLUME),
   AudibleAlert.leadDepart: ("lead_depart.wav", 1, MAX_VOLUME),
+  AudibleAlert.cutIn: ("cut_in.wav", 1, MAX_VOLUME),
 }
 
 def check_controls_timeout_alert(sm):
@@ -96,7 +97,7 @@ class Soundd:
 
       # Check if QuietDrive is enabled
       quiet_drive = Params().get_bool("QuietDrive")
-      if quiet_drive and self.current_alert not in [AudibleAlert.warningSoft, AudibleAlert.warningImmediate, AudibleAlert.leadDepart]:
+      if quiet_drive and self.current_alert not in [AudibleAlert.warningSoft, AudibleAlert.warningImmediate, AudibleAlert.leadDepart, AudibleAlert.cutIn]:
         return ret * self.current_volume
 
       while written_frames < frames and (num_loops is None or loops < num_loops):

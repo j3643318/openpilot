@@ -995,6 +995,15 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       AlertStatus.normal, AlertSize.mid,
       Priority.LOW, VisualAlert.none, AudibleAlert.leadDepart, 3.),
   },
+
+  # sound only: the red frame on screen is drawn by the UI
+  EventName.cutIn: {
+    ET.PERMANENT: Alert(
+      "",
+      "",
+      AlertStatus.normal, AlertSize.none,
+      Priority.LOW, VisualAlert.none, AudibleAlert.cutIn, 1.),
+  },
 }
 
 

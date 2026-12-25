@@ -121,6 +121,7 @@ struct CarEvent @0x9b1657f34caf3ad3 {
     torqueNNLoad @123;
     automaticBrakehold @124;
     leadDepart @125;
+    cutIn @126;
 
     radarCanErrorDEPRECATED @15;
     communityFeatureDisallowedDEPRECATED @62;
@@ -432,6 +433,9 @@ struct CarControl {
 
       # lead car departed while we are still stopped
       leadDepart @10;
+
+      # a car from the next lane is cutting in front of us
+      cutIn @11;
     }
   }
 

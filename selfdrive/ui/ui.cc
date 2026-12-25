@@ -360,6 +360,22 @@ void Device::resetInteractiveTimeout(int timeout) {
   interactive_timeout = timeout * UI_FREQ;
 }
 
+// Brightness (percent) the screen is held down to while the dim button on the driving screen is on.
+// "ScreenDimLevel" holds the number of the option picked in the settings.
+static int readDimPercent() {
+  static const int levels[] = {2, 5, 10, 20, 30};
+  const std::string v = Params().get("ScreenDimLevel");
+  const int idx = v.empty() ? 1 : std::clamp(atoi(v.c_str()), 0, 4);
+  return levels[idx];
+}
+
+void Device::setDim(bool on) {
+  dim_on = on;
+  if (dim_on) {
+    dim_percent = readDimPercent();
+  }
+}
+
 void Device::updateBrightness(const UIState &s) {
   float clipped_brightness = offroad_brightness;
   if (s.scene.started && s.scene.light_sensor > 0) {
@@ -386,6 +402,19 @@ void Device::updateBrightness(const UIState &s) {
       } else if (s.scene.started && interactive_timeout == 0) {
         brightness = 0;
       }
+  }
+
+  // quick dim button on the driving screen
+  if (!s.scene.started) {
+    dim_on = false;  // every drive starts at normal brightness
+  } else if (dim_on) {
+    if (s.sm->frame % UI_FREQ == 0) {
+      dim_percent = readDimPercent();  // follow a change made in the settings
+    }
+    // warnings and alerts are always shown at normal brightness
+    if (s.status != STATUS_WARNING && s.status != STATUS_ALERT) {
+      brightness = std::min(brightness, dim_percent);
+    }
   }
 
   if (brightness != last_brightness) {

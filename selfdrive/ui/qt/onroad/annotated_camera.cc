@@ -27,6 +27,9 @@ AnnotatedCameraWidget::AnnotatedCameraWidget(VisionStreamType type, QWidget* par
   map_settings_btn = new MapSettingsButton(this);
   main_layout->addWidget(map_settings_btn, 0, Qt::AlignBottom | Qt::AlignRight);
 
+  // quick dim button: not in the layout, placed in updateState()
+  brightness_btn = new BrightnessButton(this);
+
   dm_img = loadPixmap("../assets/img_driver_face.png", {img_size + 5, img_size + 5});
 
   // Driving personalities profiles
@@ -135,6 +138,17 @@ void AnnotatedCameraWidget::updateState(const UIState &s) {
     map_settings_btn->setVisible(!hideBottomIcons);
     main_layout->setAlignment(map_settings_btn, (rightHandDM ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignBottom);
   }
+
+  // quick dim button: bottom right corner, moved aside when the map settings button is shown there.
+  // Like the other bottom icons it is hidden while an alert is on screen.
+  const int dim_offset = UI_BORDER_SIZE + btn_size / 2;
+  int dim_x = rightHandDM ? dim_offset : width() - dim_offset;
+  if (map_settings_btn->isVisible()) {
+    dim_x += rightHandDM ? (btn_size + 30) : -(btn_size + 30);
+  }
+  brightness_btn->move(dim_x - btn_size / 2, height() - dim_offset - btn_size / 2);
+  brightness_btn->setVisible(!hideBottomIcons);
+  brightness_btn->updateState();
 
   setProperty("blindSpotLeft", s.scene.blind_spot_left);
   setProperty("blindSpotRight", s.scene.blind_spot_right);

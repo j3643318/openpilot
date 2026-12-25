@@ -3,7 +3,9 @@
 #include <chrono>
 #include <QElapsedTimer>
 #include <QPainter>
+#include <QPainterPath>
 #include <QTimer>
+#include <QtMath>
 
 #include "selfdrive/ui/qt/util.h"
 
@@ -22,8 +24,6 @@ void drawIcon(QPainter &p, const QPoint &center, const QPixmap &img, const QBrus
 ExperimentalButton::ExperimentalButton(QWidget *parent) : experimental_mode(false), engageable(false), QPushButton(parent) {
   setFixedSize(btn_size, btn_size);
 
-  engage_img = loadPixmap("../assets/images/button_home.png", {img_size, img_size});
-  engage_img = engage_img.scaled(engage_img.width() * 1.2, engage_img.height() * 1.2, Qt::KeepAspectRatio);
   experimental_img = loadPixmap("../assets/img_experimental.svg", {img_size, img_size});
   QObject::connect(this, &QPushButton::clicked, this, &ExperimentalButton::changeMode);
 }
@@ -47,9 +47,58 @@ void ExperimentalButton::updateState(const UIState &s) {
 }
 
 void ExperimentalButton::paintEvent(QPaintEvent *event) {
+  // No logo on the driving screen. Only the experimental mode icon is drawn, while that mode is on.
+  // The button itself still works as before: tapping the corner switches experimental mode.
+  if (!experimental_mode) return;
+
   QPainter p(this);
-  QPixmap img = experimental_mode ? experimental_img : engage_img;
-  drawIcon(p, QPoint(btn_size / 2, btn_size / 2), img, QColor(25, 120, 150, 0), (isDown() || !engageable) ? 0.6 : 1.0);
+  drawIcon(p, QPoint(btn_size / 2, btn_size / 2), experimental_img, QColor(25, 120, 150, 0), (isDown() || !engageable) ? 0.6 : 1.0);
+}
+
+// BrightnessButton
+BrightnessButton::BrightnessButton(QWidget *parent) : QPushButton(parent) {
+  setFixedSize(btn_size, btn_size);
+  setVisible(false);  // shown and placed by the driving screen
+  QObject::connect(this, &QPushButton::clicked, [this]() {
+    device()->setDim(!device()->dimOn());
+    updateState();
+  });
+}
+
+void BrightnessButton::updateState() {
+  const bool d = device()->dimOn();
+  if (d != dim) {
+    dim = d;
+    update();
+  }
+}
+
+void BrightnessButton::paintEvent(QPaintEvent *event) {
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  const QPointF c(btn_size / 2.0, btn_size / 2.0);
+  p.setPen(Qt::NoPen);
+  p.setBrush(QColor(0, 0, 0, 166));
+  p.drawEllipse(c, btn_size / 2.0, btn_size / 2.0);
+  p.setOpacity(isDown() ? 0.6 : 1.0);
+
+  if (dim) {
+    // crescent moon: the screen is dimmed
+    QPainterPath moon, cut;
+    moon.addEllipse(c + QPointF(-4, 2), 46, 46);
+    cut.addEllipse(c + QPointF(20, -16), 40, 40);
+    p.setBrush(QColor(255, 214, 102));
+    p.drawPath(moon.subtracted(cut));
+  } else {
+    // sun: normal brightness
+    p.setBrush(Qt::white);
+    p.drawEllipse(c, 24, 24);
+    p.setPen(QPen(Qt::white, 10, Qt::SolidLine, Qt::RoundCap));
+    for (int i = 0; i < 8; i++) {
+      const qreal a = i * M_PI / 4;
+      p.drawLine(c + QPointF(40 * qCos(a), 40 * qSin(a)), c + QPointF(56 * qCos(a), 56 * qSin(a)));
+    }
+  }
 }
 
 // MapSettingsButton

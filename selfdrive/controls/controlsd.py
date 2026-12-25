@@ -122,6 +122,7 @@ class Controls:
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
     self.lead_depart_enabled = self.params.get_bool("LeadDepartAlert")
+    self.cut_in_sound = self.params.get_bool("CutInSound")
 
     # detect sound card presence and ensure successful init
     sounds_available = HARDWARE.get_sound_card_online()
@@ -171,6 +172,7 @@ class Controls:
     self.v_cruise_helper = VCruiseHelper(self.CP)
     self.recalibrating_seen = False
     self.lead_depart_monitor = LeadDepartMonitor()
+    self.cut_in_prev = False
 
     self.nn_alert_shown = False
     self.reverse_acc_change = False
@@ -422,6 +424,12 @@ class Controls:
                                                       lead_visible, lead.dRel, lead.vLead)
       if lead_departed and self.lead_depart_enabled:
         self.events.add(EventName.leadDepart)
+
+    # Optional sound when a car from the next lane cuts in. The red frame on screen is drawn by the UI from radarState.
+    cut_in = self.sm.valid['radarState'] and (self.sm['radarState'].cutInLeft or self.sm['radarState'].cutInRight)
+    if cut_in and not self.cut_in_prev and self.cut_in_sound:
+      self.events.add(EventName.cutIn)
+    self.cut_in_prev = cut_in
 
   def data_sample(self):
     """Receive data from sockets"""
@@ -872,6 +880,7 @@ class Controls:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.lead_depart_enabled = self.params.get_bool("LeadDepartAlert")
+      self.cut_in_sound = self.params.get_bool("CutInSound")
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
       self.personality = self.read_personality_param()
       if self.CP.notCar:

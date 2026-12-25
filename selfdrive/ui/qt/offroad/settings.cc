@@ -546,6 +546,14 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
   if (Params().get("LeadDepartAlert").empty()) {
     Params().putBool("LeadDepartAlert", true);
   }
+  // The cut-in alert frame is also on by default. The cut-in sound and the early slowdown stay off until switched on.
+  if (Params().get("CutInAlert").empty()) {
+    Params().putBool("CutInAlert", true);
+  }
+  // Dim button on the driving screen: option 1 (5%) unless another one was picked.
+  if (Params().get("ScreenDimLevel").empty()) {
+    Params().put("ScreenDimLevel", "1");
+  }
 
   QList<ParamControl*> toggles;
 
@@ -558,6 +566,24 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
   toggles.append(new ParamControl("LeadDepartAlert",
                                   tr("Lead Departure Alert"),
                                   tr("Play a chime when the lead car drives off while you are still stopped, for example at a red light. This only reminds the driver: it does not detect traffic lights and does not move the car. The chime also plays in Quiet Drive."),
+                                  "../assets/offroad/icon_road.png",
+                                  this));
+
+  toggles.append(new ParamControl("CutInAlert",
+                                  tr("Cut-in Alert Frame"),
+                                  tr("Below 50 km/h, show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Display only: it does not change acceleration or braking. Takes effect on the next drive."),
+                                  "../assets/offroad/icon_road.png",
+                                  this));
+
+  toggles.append(new ParamControl("CutInSound",
+                                  tr("Cut-in Alert Sound"),
+                                  tr("Play one soft tone when a cut-in is detected. Also plays in Quiet Drive. Takes effect on the next drive."),
+                                  "../assets/offroad/icon_road.png",
+                                  this));
+
+  toggles.append(new ParamControl("CutInBrake",
+                                  tr("Cut-in Early Slowdown"),
+                                  tr("Below 50 km/h, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Takes effect on the next drive."),
                                   "../assets/offroad/icon_road.png",
                                   this));
 
@@ -650,6 +676,13 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
                                   tr("Enable this option if you intend to run dp on Nvidia Jetson. Reboot required."),
                                   "../assets/offroad/icon_road.png",
                                   this));
+
+  toggle_layout->addWidget(horizontal_line());
+  toggle_layout->addWidget(new ButtonParamControl("ScreenDimLevel",
+                                                  tr("Dim Button Brightness"),
+                                                  tr("Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. Every drive starts at normal brightness, and warnings are always shown at normal brightness."),
+                                                  "../assets/offroad/icon_metric.png",
+                                                  {"2%", "5%", "10%", "20%", "30%"}, 160));
 
   for (ParamControl *toggle : toggles) {
     if (main_layout->count() != 0) {

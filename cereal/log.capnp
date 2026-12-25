@@ -616,6 +616,10 @@ struct RadarState @0x9a185389d6fdd05f {
   leadTwo @4 :LeadData;
   cumLagMs @5 :Float32;
 
+  # a car from the next lane is cutting in front of us (cut-in alert)
+  cutInLeft @13 :Bool;
+  cutInRight @14 :Bool;
+
   struct LeadData {
     dRel @0 :Float32;
     yRel @1 :Float32;

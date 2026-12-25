@@ -12,6 +12,7 @@ from openpilot.common.realtime import DT_CTRL, Ratekeeper, Priority, config_real
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.common.simple_kalman import KF1D
+from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, LEFT, RIGHT
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -167,9 +168,9 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
 
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
-             model_v_ego: float, low_speed_override: bool = True) -> dict[str, Any]:
+             model_v_ego: float, low_speed_override: bool = True, prob_threshold: float = .5) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
-  if len(tracks) > 0 and ready and lead_msg.prob > .5:
+  if len(tracks) > 0 and ready and lead_msg.prob > prob_threshold:
     track = match_vision_to_track(v_ego, lead_msg, tracks)
   else:
     track = None
@@ -177,7 +178,7 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
   lead_dict = {'status': False}
   if track is not None:
     lead_dict = track.get_RadarState(lead_msg.prob)
-  elif (track is None) and ready and (lead_msg.prob > .5):
+  elif (track is None) and ready and (lead_msg.prob > prob_threshold):
     lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego)
 
   if low_speed_override:
@@ -207,6 +208,12 @@ class RadarD:
     self.radar_state_valid = False
 
     self.ready = False
+
+    # cut-in detection: red frame on screen, optional sound, optional early slowdown
+    params = Params()
+    self.cut_in_brake = params.get_bool("CutInBrake")
+    self.cut_in_enabled = self.cut_in_brake or params.get_bool("CutInAlert") or params.get_bool("CutInSound")
+    self.cut_in_monitor = CutInMonitor()
 
   def update(self, sm: messaging.SubMaster, rr):
     self.ready = sm.seen['modelV2']
@@ -259,6 +266,19 @@ class RadarD:
     if len(leads_v3) > 1:
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, low_speed_override=True)
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, low_speed_override=False)
+
+      if self.cut_in_enabled and self.ready:
+        preds = [(l.prob, l.x[0], l.y[0]) if len(l.x) and len(l.y) else (0., 0., 0.) for l in leads_v3]
+        side = self.cut_in_monitor.update(self.current_time, self.v_ego, preds)
+        self.radar_state.cutInLeft = side == LEFT
+        self.radar_state.cutInRight = side == RIGHT
+
+        # Optional: treat the car that is cutting in as a lead before the model is sure about it,
+        # so the normal following distance logic starts making room earlier.
+        idx = self.cut_in_monitor.lead_idx
+        if self.cut_in_brake and idx is not None and not self.radar_state.leadTwo.status:
+          self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[idx], model_v_ego,
+                                              low_speed_override=False, prob_threshold=0.)
 
   def publish(self, pm: messaging.PubMaster, lag_ms: float):
     assert self.radar_state is not None

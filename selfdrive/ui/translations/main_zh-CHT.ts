@@ -1230,6 +1230,38 @@ This may take up to a minute.</source>
         <translation>Openpilot 將只會針對最重要的警示發出警告聲音。可以在汽車啟動時切換此功能。</translation>
     </message>
     <message>
+        <source>Dim Button Brightness</source>
+        <translation>調暗鍵亮度</translation>
+    </message>
+    <message>
+        <source>Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. Every drive starts at normal brightness, and warnings are always shown at normal brightness.</source>
+        <translation>按下行車畫面右下角的調暗鍵後，螢幕會降到這個亮度；再按一次恢復正常亮度。每次發動都從正常亮度開始，出現警告時會暫時恢復正常亮度。</translation>
+    </message>
+    <message>
+        <source>Cut-in Alert Frame</source>
+        <translation>切入提醒（紅框）</translation>
+    </message>
+    <message>
+        <source>Below 50 km/h, show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Display only: it does not change acceleration or braking. Takes effect on the next drive.</source>
+        <translation>時速 50 公里以下，隔壁車道的車要切進您前方時，螢幕左側或右側會亮起紅色 C 型框。只有畫面提醒，不會影響油門和煞車。下次發動後生效。</translation>
+    </message>
+    <message>
+        <source>Cut-in Alert Sound</source>
+        <translation>切入提示音</translation>
+    </message>
+    <message>
+        <source>Play one soft tone when a cut-in is detected. Also plays in Quiet Drive. Takes effect on the next drive.</source>
+        <translation>偵測到切入時發出一聲柔和的提示音。開啟安靜模式時仍會發出聲音。下次發動後生效。</translation>
+    </message>
+    <message>
+        <source>Cut-in Early Slowdown</source>
+        <translation>切入提早減速</translation>
+    </message>
+    <message>
+        <source>Below 50 km/h, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Takes effect on the next drive.</source>
+        <translation>時速 50 公里以下，隔壁車還沒完全進入車道前，就提早對它保持跟車距離。此功能會影響煞車：誤判時車輛會無故減速。建議先用紅框提醒確認判斷夠準，再開啟此功能。只有在 openpilot 控制車速時有作用。下次發動後生效。</translation>
+    </message>
+    <message>
         <source>Lead Departure Alert</source>
         <translation>前車起步提醒</translation>
     </message>

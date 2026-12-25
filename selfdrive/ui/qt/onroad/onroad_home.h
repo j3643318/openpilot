@@ -2,6 +2,7 @@
 
 #include "selfdrive/ui/qt/onroad/alerts.h"
 #include "selfdrive/ui/qt/onroad/annotated_camera.h"
+#include "selfdrive/ui/qt/onroad/cut_in_frame.h"
 
 static int personalityProfile;
 class OnroadWindow : public QWidget {
@@ -19,7 +20,10 @@ private:
   void createMapWidget();
   void paintEvent(QPaintEvent *event);
   void mousePressEvent(QMouseEvent* e) override;
+  void resizeEvent(QResizeEvent *event) override;
   OnroadAlerts *alerts;
+  CutInFrame *cut_in_frame;
+  bool cut_in_frame_enabled = false;
   AnnotatedCameraWidget *nvg;
   QColor bg = bg_colors[STATUS_DISENGAGED];
   QWidget *map = nullptr;

@@ -48,6 +48,11 @@ OnroadWindow::OnroadWindow(QWidget *parent) : QWidget(parent) {
   // setup stacking order
   alerts->raise();
 
+  // red frame shown when a car from the next lane cuts in: covers the whole window, border included
+  cut_in_frame = new CutInFrame(this);
+  cut_in_frame->setGeometry(rect());
+  cut_in_frame->raise();
+
   setAttribute(Qt::WA_OpaquePaintEvent);
   QObject::connect(uiState(), &UIState::uiUpdate, this, &OnroadWindow::updateState);
   QObject::connect(uiState(), &UIState::offroadTransition, this, &OnroadWindow::offroadTransition);
@@ -80,6 +85,20 @@ void OnroadWindow::updateState(const UIState &s) {
     bg = bgColor;
     update();
   }
+
+  // cut-in alert: red C-shaped frame on the side the car is coming from
+  int cut_in_side = 0;
+  SubMaster &sm = *(s.sm);
+  if (cut_in_frame_enabled && sm.alive("radarState")) {
+    const auto radar_state = sm["radarState"].getRadarState();
+    cut_in_side = radar_state.getCutInLeft() ? 1 : (radar_state.getCutInRight() ? 2 : 0);
+  }
+  cut_in_frame->setSide(cut_in_side);
+}
+
+void OnroadWindow::resizeEvent(QResizeEvent *event) {
+  QWidget::resizeEvent(event);
+  cut_in_frame->setGeometry(rect());
 }
 
 void OnroadWindow::mousePressEvent(QMouseEvent* e) {
@@ -154,6 +173,9 @@ void OnroadWindow::offroadTransition(bool offroad) {
   }
 #endif
   alerts->clear();
+
+  cut_in_frame_enabled = !offroad && Params().getBool("CutInAlert");
+  cut_in_frame->setSide(0);
 }
 
 void OnroadWindow::primeChanged(bool prime) {
