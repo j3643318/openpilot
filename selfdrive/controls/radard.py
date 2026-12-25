@@ -193,6 +193,17 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
   return lead_dict
 
 
+def cut_in_speeds(params) -> tuple[int, int]:
+  """Speeds picked in the settings (km/h): for the cut-in early slowdown, and for the cut-in sound (above 100 = no limit)"""
+  out = []
+  for key in ("CutInMaxSpeed", "CutInSoundMaxSpeed"):
+    try:
+      out.append(int(params.get(key) or 60))
+    except ValueError:
+      out.append(60)
+  return out[0], out[1]
+
+
 class RadarD:
   def __init__(self, radar_ts: float, delay: int = 0):
     self.current_time = 0.0
@@ -215,11 +226,7 @@ class RadarD:
     self.cut_in_params_t = 0.0
     self.cut_in_brake = params.get_bool("CutInBrake")
     self.cut_in_enabled = self.cut_in_brake or params.get_bool("CutInAlert") or params.get_bool("CutInSound")
-    try:
-      cut_in_max_kph = int(params.get("CutInMaxSpeed") or 60)   # set in 5 km/h steps in the settings
-    except ValueError:
-      cut_in_max_kph = 60
-    self.cut_in_monitor = CutInMonitor(cut_in_max_kph)
+    self.cut_in_monitor = CutInMonitor(*cut_in_speeds(params))
 
   def update(self, sm: messaging.SubMaster, rr):
     self.ready = sm.seen['modelV2']
@@ -273,11 +280,12 @@ class RadarD:
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, low_speed_override=True)
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, low_speed_override=False)
 
-      # the early slowdown can be switched with a button on the driving screen: check the switches once a second
+      # the early slowdown can be switched with a button on the driving screen: check the switches and speeds once a second
       if not (0. <= self.current_time - self.cut_in_params_t < 1.):
         self.cut_in_params_t = self.current_time
         self.cut_in_brake = self.params.get_bool("CutInBrake")
         self.cut_in_enabled = self.cut_in_brake or self.params.get_bool("CutInAlert") or self.params.get_bool("CutInSound")
+        self.cut_in_monitor.set_speeds(*cut_in_speeds(self.params))
 
       if self.cut_in_enabled and self.ready:
         preds = [(l.prob, l.x[0], l.y[0]) if len(l.x) and len(l.y) else (0., 0., 0.) for l in leads_v3]
@@ -285,6 +293,7 @@ class RadarD:
         self.radar_state.cutInLeft = side == LEFT
         self.radar_state.cutInRight = side == RIGHT
         self.radar_state.cutInLowSpeed = self.cut_in_monitor.low_speed
+        self.radar_state.cutInSound = self.cut_in_monitor.sound
 
         # Optional, only below the set speed: treat the car that is cutting in as a lead before the model
         # is sure about it, so the normal following distance logic starts making room earlier.

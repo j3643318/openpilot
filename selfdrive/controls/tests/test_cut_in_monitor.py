@@ -6,20 +6,25 @@ DT = 0.05
 NO_LEAD = (0.0, 0.0, 0.0)
 
 
-def run(scene, duration, v_ego=8.0, max_kph=None):
+def run(scene, duration, v_ego=8.0, max_kph=None, sound_kph=60):
   """scene(t) returns the three lead predictions [(prob, x, y)] * 3. Returns [(t, side, lead_idx)] for every step.
-  run.lows holds, for every step, whether the monitor also reported driving below the set speed."""
-  m = CutInMonitor() if max_kph is None else CutInMonitor(max_kph)
+  run.lows holds, for every step, whether the monitor also reported driving below the speed set for the early slowdown,
+  run.sounds the same for the speed set for the sound."""
+  m = CutInMonitor(sound_max_kph=sound_kph) if max_kph is None else CutInMonitor(max_kph, sound_kph)
   v = v_ego if callable(v_ego) else (lambda t: v_ego)
   out = []
   lows = []
+  sounds = []
   for i in range(int(duration / DT)):
     t = i * DT
     m.update(t, v(t), scene(t))
     assert not (m.low_speed and m.side == NONE)
     out.append((t, m.side, m.lead_idx))
+    assert not (m.sound and m.side == NONE)
     lows.append(m.low_speed)
+    sounds.append(m.sound)
   run.lows = lows
+  run.sounds = sounds
   return out
 
 
@@ -31,6 +36,12 @@ def low(scene, duration, **kw):
   """True if the run ever reported a cut-in while below the set speed (what the sound and the early slowdown use)."""
   run(scene, duration, **kw)
   return any(run.lows)
+
+
+def sound(scene, duration, **kw):
+  """True if the run ever reported a cut-in while below the speed set for the sound."""
+  run(scene, duration, **kw)
+  return any(run.sounds)
 
 
 def first_on(out):
@@ -104,13 +115,35 @@ class TestCutInMonitor:
     assert not low(cut_in(5.0), 12.0, v_ego=80 / 3.6, max_kph=200)
     assert low(cut_in(5.0), 12.0, v_ego=15 / 3.6, max_kph=0)
 
+  def test_sound_speed_is_separate(self):
+    # the sound has its own speed: 20 to 100 km/h in 5 km/h steps, or no limit
+    for kph in range(20, 105, 5):
+      assert not sound(cut_in(5.0, x=8.0), 12.0, v_ego=(kph + 1) / 3.6, sound_kph=kph)
+      assert sound(cut_in(5.0, x=8.0), 12.0, v_ego=(kph - 1) / 3.6, sound_kph=kph)
+    for no_limit in (None, 105, 999):
+      assert sound(cut_in(5.0, x=8.0), 12.0, v_ego=150 / 3.6, sound_kph=no_limit)
+      assert not sound(cut_in(5.0, x=8.0), 12.0, v_ego=0.0, sound_kph=no_limit)   # still nothing when stopped
+    # the two speeds do not affect each other
+    assert sound(cut_in(5.0), 12.0, v_ego=70 / 3.6, max_kph=30, sound_kph=80) and not low(cut_in(5.0), 12.0, v_ego=70 / 3.6, max_kph=30, sound_kph=80)
+    assert low(cut_in(5.0), 12.0, v_ego=50 / 3.6, max_kph=60, sound_kph=30) and not sound(cut_in(5.0), 12.0, v_ego=50 / 3.6, max_kph=60, sound_kph=30)
+
+  def test_set_speeds_while_running(self):
+    m = CutInMonitor(60, 60)
+    scene = [NO_LEAD, (0.6, 9.0, -2.0), (0.7, 9.0, -2.0)]
+    for i in range(20):
+      m.update(i * DT, 80 / 3.6, scene)
+    assert m.side == LEFT and not m.sound and not m.low_speed
+    m.set_speeds(60, None)   # changed in the settings: the alert that is already showing must not restart
+    m.update(20 * DT, 80 / 3.6, scene)
+    assert m.side == LEFT and m.sound and not m.low_speed
+
   def test_speed_hysteresis(self):
     # hovering around the set speed must not make the sound / slowdown flag flicker
     rng = random.Random(1)
-    run(cut_in(5.0), 9.0, v_ego=lambda t: (51 if t > 6.0 else 49) / 3.6 + rng.gauss(0, 0.05), max_kph=50)
-    on = run.lows
-    assert any(on)
-    assert sum(1 for a, b in zip(on, on[1:], strict=False) if a != b) <= 2
+    run(cut_in(5.0), 9.0, v_ego=lambda t: (51 if t > 6.0 else 49) / 3.6 + rng.gauss(0, 0.05), max_kph=50, sound_kph=50)
+    for on in (run.lows, run.sounds):
+      assert any(on)
+      assert sum(1 for a, b in zip(on, on[1:], strict=False) if a != b) <= 2
 
   def test_car_staying_in_next_lane(self):
     # a car driving alongside, never predicted to become our lead

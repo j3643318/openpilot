@@ -493,8 +493,9 @@ SettingsWindow::SettingsWindow(QWidget *parent) : QFrame(parent) {
 class StepParamControl : public AbstractControl {
 public:
   StepParamControl(const QString &param, const QString &title, const QString &desc, const QString &icon,
-                   int min_value, int max_value, int step, int default_value, const QString &unit)
-      : AbstractControl(title, desc, icon), key(param.toStdString()), min_v(min_value), max_v(max_value), step_v(step), unit_text(unit) {
+                   int min_value, int max_value, int step, int default_value, const QString &unit, const QString &top = "")
+      : AbstractControl(title, desc, icon), key(param.toStdString()), min_v(min_value), max_v(max_value), step_v(step),
+        unit_text(unit), top_text(top) {
     const std::string stored = params.get(key);
     value = stored.empty() ? default_value : atoi(stored.c_str());
     value = std::clamp(min_v + ((value - min_v + step_v / 2) / step_v) * step_v, min_v, max_v);
@@ -528,14 +529,19 @@ public:
 
     QObject::connect(minus, &QPushButton::clicked, [this]() { change(-step_v); });
     QObject::connect(plus, &QPushButton::clicked, [this]() { change(step_v); });
-    label->setText(QString::number(value) + " " + unit_text);
+    showValue();
   }
 
 private:
   void change(int delta) {
     value = std::clamp(value + delta, min_v, max_v);
     params.put(key, std::to_string(value));
-    label->setText(QString::number(value) + " " + unit_text);
+    showValue();
+  }
+
+  // the highest value shows as a word instead of a number when one was given ("No limit")
+  void showValue() {
+    label->setText((value == max_v && !top_text.isEmpty()) ? top_text : QString::number(value) + " " + unit_text);
   }
 
   std::string key;
@@ -543,6 +549,7 @@ private:
   int min_v, max_v, step_v;
   int value = 0;
   QString unit_text;
+  QString top_text;
   QLabel *label;
 };
 
@@ -634,19 +641,25 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
 
   toggles.append(new ParamControl("CutInSound",
                                   tr("Cut-in Alert Sound"),
-                                  tr("Below the speed set in Cut-in Sound and Slowdown Speed, play one soft tone when a cut-in is detected. Also plays in Quiet Drive. Takes effect on the next drive."),
+                                  tr("Below the speed set in Cut-in Sound Speed, play one soft tone when a cut-in is detected. Also plays in Quiet Drive. A change takes effect within a second."),
                                   "../assets/offroad/icon_road.png",
                                   this));
 
+  toggles.append(new StepParamControl("CutInSoundMaxSpeed",
+                                      tr("Cut-in Sound Speed"),
+                                      tr("The cut-in sound plays only below this speed. Adjustable from 20 to 100 km/h in 5 km/h steps; one more step up is No limit, for any speed. A change takes effect within a second."),
+                                      "../assets/offroad/icon_road.png",
+                                      20, 105, 5, 60, "km/h", tr("No limit")));
+
   toggles.append(new ParamControl("CutInBrake",
                                   tr("Cut-in Early Slowdown"),
-                                  tr("Below the speed set in Cut-in Sound and Slowdown Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Can also be switched with the button on the driving screen; a change takes effect within a second."),
+                                  tr("Below the speed set in Cut-in Slowdown Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Can also be switched with the button on the driving screen; a change takes effect within a second."),
                                   "../assets/offroad/icon_road.png",
                                   this));
 
   toggles.append(new StepParamControl("CutInMaxSpeed",
-                                      tr("Cut-in Sound and Slowdown Speed"),
-                                      tr("The cut-in sound and the early slowdown work only below this speed. The red frame is not affected: it works at any speed. Adjustable from 20 to 60 km/h in 5 km/h steps. Takes effect on the next drive."),
+                                      tr("Cut-in Slowdown Speed"),
+                                      tr("The cut-in early slowdown works only below this speed. Adjustable from 20 to 60 km/h in 5 km/h steps. A change takes effect within a second."),
                                       "../assets/offroad/icon_road.png",
                                       20, 60, 5, 60, "km/h"));
 
