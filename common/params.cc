@@ -242,6 +242,7 @@ std::unordered_map<std::string, uint32_t> keys = {
     // }} PFEIFER - SLC
     {"OnroadScreenOff", PERSISTENT},
     {"ScreenDimLevel", PERSISTENT},
+    {"ScreenDimOn", PERSISTENT},
     {"PrimeAd", PERSISTENT},
     {"ReverseAccChange", PERSISTENT},
     {"TimSignals", PERSISTENT},

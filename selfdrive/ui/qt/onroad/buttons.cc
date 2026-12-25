@@ -101,6 +101,60 @@ void BrightnessButton::paintEvent(QPaintEvent *event) {
   }
 }
 
+// CutInBrakeButton
+CutInBrakeButton::CutInBrakeButton(QWidget *parent) : QPushButton(parent) {
+  setFixedSize(btn_size, btn_size);
+  setVisible(false);  // shown and placed by the driving screen
+  on = params.getBool("CutInBrake");
+  QObject::connect(this, &QPushButton::clicked, [this]() {
+    on = !on;
+    params.putBool("CutInBrake", on);
+    update();
+  });
+}
+
+void CutInBrakeButton::updateState(const UIState &s) {
+  // follow a change made in the settings
+  if (s.sm->frame % UI_FREQ == 0) {
+    const bool v = params.getBool("CutInBrake");
+    if (v != on) {
+      on = v;
+      update();
+    }
+  }
+}
+
+void CutInBrakeButton::paintEvent(QPaintEvent *event) {
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  const QPointF c(btn_size / 2.0, btn_size / 2.0);
+  p.setPen(Qt::NoPen);
+  p.setBrush(on ? QColor(23, 134, 68, 235) : QColor(0, 0, 0, 166));
+  p.drawEllipse(c, btn_size / 2.0, btn_size / 2.0);
+  p.setOpacity(isDown() ? 0.6 : (on ? 1.0 : 0.6));
+
+  // picture: our lane, and a car coming in over the left lane line
+  p.setPen(QPen(QColor(255, 255, 255, 150), 5, Qt::SolidLine, Qt::RoundCap));
+  p.drawLine(c + QPointF(-28, -66), c + QPointF(-28, 10));
+  p.drawLine(c + QPointF(36, -66), c + QPointF(36, 10));
+  p.save();
+  p.translate(c + QPointF(-22, -22));
+  p.rotate(28);
+  p.setPen(Qt::NoPen);
+  p.setBrush(Qt::white);
+  p.drawRoundedRect(QRectF(-14, -22, 28, 44), 8, 8);
+  p.restore();
+  // arrow showing where it is heading
+  p.setPen(QPen(Qt::white, 6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  p.drawLine(c + QPointF(-6, -50), c + QPointF(14, -62));
+  p.drawLine(c + QPointF(14, -62), c + QPointF(2, -66));
+  p.drawLine(c + QPointF(14, -62), c + QPointF(10, -50));
+
+  p.setPen(Qt::white);
+  p.setFont(InterFont(30, QFont::DemiBold));
+  p.drawText(QRectF(0, c.y() + 18, btn_size, 44), Qt::AlignCenter, QString::fromUtf8("切入減速"));
+}
+
 // MapSettingsButton
 MapSettingsButton::MapSettingsButton(QWidget *parent) : QPushButton(parent) {
   setFixedSize(btn_size, btn_size);

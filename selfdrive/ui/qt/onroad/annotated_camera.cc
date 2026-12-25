@@ -29,6 +29,7 @@ AnnotatedCameraWidget::AnnotatedCameraWidget(VisionStreamType type, QWidget* par
 
   // quick dim button: not in the layout, placed in updateState()
   brightness_btn = new BrightnessButton(this);
+  cut_in_brake_btn = new CutInBrakeButton(this);
 
   dm_img = loadPixmap("../assets/img_driver_face.png", {img_size + 5, img_size + 5});
 
@@ -149,6 +150,12 @@ void AnnotatedCameraWidget::updateState(const UIState &s) {
   brightness_btn->move(dim_x - btn_size / 2, height() - dim_offset - btn_size / 2);
   brightness_btn->setVisible(!hideBottomIcons);
   brightness_btn->updateState();
+
+  // quick switch for the cut-in early slowdown: beside the dim button
+  const int brake_x = dim_x + (rightHandDM ? (btn_size + 30) : -(btn_size + 30));
+  cut_in_brake_btn->move(brake_x - btn_size / 2, height() - dim_offset - btn_size / 2);
+  cut_in_brake_btn->setVisible(!hideBottomIcons);
+  cut_in_brake_btn->updateState(s);
 
   setProperty("blindSpotLeft", s.scene.blind_spot_left);
   setProperty("blindSpotRight", s.scene.blind_spot_right);

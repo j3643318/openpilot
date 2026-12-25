@@ -640,7 +640,7 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
 
   toggles.append(new ParamControl("CutInBrake",
                                   tr("Cut-in Early Slowdown"),
-                                  tr("Below the speed set in Cut-in Sound and Slowdown Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Takes effect on the next drive."),
+                                  tr("Below the speed set in Cut-in Sound and Slowdown Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Can also be switched with the button on the driving screen; a change takes effect within a second."),
                                   "../assets/offroad/icon_road.png",
                                   this));
 
@@ -743,7 +743,7 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
   toggle_layout->addWidget(horizontal_line());
   toggle_layout->addWidget(new ButtonParamControl("ScreenDimLevel",
                                                   tr("Dim Button Brightness"),
-                                                  tr("Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. Every drive starts at normal brightness, and warnings are always shown at normal brightness."),
+                                                  tr("Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness."),
                                                   "../assets/offroad/icon_metric.png",
                                                   {"2%", "5%", "10%", "20%", "30%"}, 160));
 

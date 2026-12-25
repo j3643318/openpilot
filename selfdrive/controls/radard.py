@@ -211,6 +211,8 @@ class RadarD:
 
     # cut-in detection: red frame on screen, optional sound, optional early slowdown
     params = Params()
+    self.params = params
+    self.cut_in_params_t = 0.0
     self.cut_in_brake = params.get_bool("CutInBrake")
     self.cut_in_enabled = self.cut_in_brake or params.get_bool("CutInAlert") or params.get_bool("CutInSound")
     try:
@@ -270,6 +272,12 @@ class RadarD:
     if len(leads_v3) > 1:
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, low_speed_override=True)
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, low_speed_override=False)
+
+      # the early slowdown can be switched with a button on the driving screen: check the switches once a second
+      if not (0. <= self.current_time - self.cut_in_params_t < 1.):
+        self.cut_in_params_t = self.current_time
+        self.cut_in_brake = self.params.get_bool("CutInBrake")
+        self.cut_in_enabled = self.cut_in_brake or self.params.get_bool("CutInAlert") or self.params.get_bool("CutInSound")
 
       if self.cut_in_enabled and self.ready:
         preds = [(l.prob, l.x[0], l.y[0]) if len(l.x) and len(l.y) else (0., 0., 0.) for l in leads_v3]

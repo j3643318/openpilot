@@ -50,4 +50,18 @@ private:
   bool dim = false;
 };
 
+// Quick switch for the cut-in early slowdown ("CutInBrake"), next to the dim button.
+// Green when on. radard picks the change up within a second.
+class CutInBrakeButton : public QPushButton {
+public:
+  explicit CutInBrakeButton(QWidget *parent = 0);
+  void updateState(const UIState &s);
+
+private:
+  void paintEvent(QPaintEvent *event) override;
+
+  Params params;
+  bool on = false;
+};
+
 void drawIcon(QPainter &p, const QPoint &center, const QPixmap &img, const QBrush &bg, float opacity);

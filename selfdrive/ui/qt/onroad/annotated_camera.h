@@ -29,6 +29,7 @@ public:
 
   MapSettingsButton *map_settings_btn;
   BrightnessButton *brightness_btn;
+  CutInBrakeButton *cut_in_brake_btn;
 
 private:
   void drawText(QPainter &p, int x, int y, const QString &text, int alpha = 255);

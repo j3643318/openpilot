@@ -332,9 +332,22 @@ void UIState::setPrimeType(PrimeType type) {
   }
 }
 
+// Brightness (percent) the screen is held down to while the dim button on the driving screen is on.
+// "ScreenDimLevel" holds the number of the option picked in the settings.
+static int readDimPercent() {
+  static const int levels[] = {2, 5, 10, 20, 30};
+  const std::string v = Params().get("ScreenDimLevel");
+  const int idx = v.empty() ? 1 : std::clamp(atoi(v.c_str()), 0, 4);
+  return levels[idx];
+}
+
 Device::Device(QObject *parent) : brightness_filter(BACKLIGHT_OFFROAD, BACKLIGHT_TS, BACKLIGHT_DT), QObject(parent) {
   setAwake(true);
   resetInteractiveTimeout();
+
+  // the dim button keeps its last state between drives
+  dim_on = Params().getBool("ScreenDimOn");
+  dim_percent = readDimPercent();
 
   QObject::connect(uiState(), &UIState::uiUpdate, this, &Device::update);
 }
@@ -360,17 +373,9 @@ void Device::resetInteractiveTimeout(int timeout) {
   interactive_timeout = timeout * UI_FREQ;
 }
 
-// Brightness (percent) the screen is held down to while the dim button on the driving screen is on.
-// "ScreenDimLevel" holds the number of the option picked in the settings.
-static int readDimPercent() {
-  static const int levels[] = {2, 5, 10, 20, 30};
-  const std::string v = Params().get("ScreenDimLevel");
-  const int idx = v.empty() ? 1 : std::clamp(atoi(v.c_str()), 0, 4);
-  return levels[idx];
-}
-
 void Device::setDim(bool on) {
   dim_on = on;
+  Params().putBool("ScreenDimOn", dim_on);  // kept after the engine is switched off
   if (dim_on) {
     dim_percent = readDimPercent();
   }
@@ -404,10 +409,8 @@ void Device::updateBrightness(const UIState &s) {
       }
   }
 
-  // quick dim button on the driving screen
-  if (!s.scene.started) {
-    dim_on = false;  // every drive starts at normal brightness
-  } else if (dim_on) {
+  // quick dim button on the driving screen: only dims while driving, the home screen stays at its normal brightness
+  if (dim_on && s.scene.started) {
     if (s.sm->frame % UI_FREQ == 0) {
       dim_percent = readDimPercent();  // follow a change made in the settings
     }
