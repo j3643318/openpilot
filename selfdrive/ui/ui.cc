@@ -414,8 +414,8 @@ void Device::updateBrightness(const UIState &s) {
     if (s.sm->frame % UI_FREQ == 0) {
       dim_percent = readDimPercent();  // follow a change made in the settings
     }
-    // warnings, alerts and the cut-in red frame are always shown at normal brightness
-    if (s.status != STATUS_WARNING && s.status != STATUS_ALERT && !cut_in_frame_shown) {
+    // warnings and alerts are always shown at normal brightness
+    if (s.status != STATUS_WARNING && s.status != STATUS_ALERT) {
       brightness = std::min(brightness, dim_percent);
     }
   }

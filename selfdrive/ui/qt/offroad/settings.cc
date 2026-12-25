@@ -743,7 +743,7 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
   toggle_layout->addWidget(horizontal_line());
   toggle_layout->addWidget(new ButtonParamControl("ScreenDimLevel",
                                                   tr("Dim Button Brightness"),
-                                                  tr("Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings and the cut-in red frame are always shown at normal brightness: while one is on screen the whole screen goes back to normal brightness."),
+                                                  tr("Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness."),
                                                   "../assets/offroad/icon_metric.png",
                                                   {"2%", "5%", "10%", "20%", "30%"}, 160));
 

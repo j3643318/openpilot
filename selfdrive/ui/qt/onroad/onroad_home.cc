@@ -94,7 +94,6 @@ void OnroadWindow::updateState(const UIState &s) {
     cut_in_side = radar_state.getCutInLeft() ? 1 : (radar_state.getCutInRight() ? 2 : 0);
   }
   cut_in_frame->setSide(cut_in_side);
-  device()->setCutInFrameShown(cut_in_side != 0);
 }
 
 void OnroadWindow::resizeEvent(QResizeEvent *event) {
@@ -177,7 +176,6 @@ void OnroadWindow::offroadTransition(bool offroad) {
 
   cut_in_frame_enabled = !offroad && Params().getBool("CutInAlert");
   cut_in_frame->setSide(0);
-  device()->setCutInFrameShown(false);
 }
 
 void OnroadWindow::primeChanged(bool prime) {
