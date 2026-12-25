@@ -52,19 +52,17 @@ inline QImage makeCutInFrameImage(const QSize &sz, const QColor &red, const QCol
   return img;
 }
 
-// A line down the left screen edge, as thick as the C-shaped frame and following the same rounded corners.
+// A line down the left screen edge, as thick as the C-shaped frame. It runs the full height with square corners,
+// so nothing of the border shows at the top and bottom.
 inline QImage makeSideLineImage(const QSize &sz, const QColor &line, const QColor &glow) {
   const qreal h = sz.height();
   const qreal t = 46;   // thickness, same as the frame
-  const qreal r = 70;   // radius of the outer corners, same as the frame
 
   QImage img(QSize(qCeil(t) + 80, qMax(1, sz.height())), QImage::Format_ARGB32_Premultiplied);
   img.fill(Qt::transparent);
 
-  QPainterPath outer, strip;
-  outer.addRoundedRect(QRectF(0, 0, sz.width(), h), r, r);
-  strip.addRect(QRectF(0, 0, t, h));
-  const QPainterPath shape = outer.intersected(strip);
+  QPainterPath shape;
+  shape.addRect(QRectF(0, 0, t, h));
 
   QPainter p(&img);
   p.setRenderHint(QPainter::Antialiasing);
