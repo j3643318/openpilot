@@ -105,8 +105,10 @@ def about():
 def top_data():
   # plain text: current settings, the values the system has learned, and the recent cut-in records
   from openpilot.selfdrive.controls.lib.cut_in_report import build_report
-  headers = {"Content-Disposition": "attachment; filename=top_data.txt"} if request.args.get("download") else {}
-  return Response(build_report(), mimetype="text/plain", headers=headers)
+  # the page lists the raw data of the latest events only (easier to copy on a phone), the downloaded file has all of it
+  download = bool(request.args.get("download"))
+  headers = {"Content-Disposition": "attachment; filename=top_data.txt"} if download else {}
+  return Response(build_report(raw=150 if download else 40), mimetype="text/plain", headers=headers)
 
 
 @app.route("/error_logs")

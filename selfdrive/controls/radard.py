@@ -12,7 +12,7 @@ from openpilot.common.realtime import DT_CTRL, Ratekeeper, Priority, config_real
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.common.simple_kalman import KF1D
-from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, LEFT, RIGHT
+from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, RadarSideMonitor, NONE, LEFT, RIGHT
 from openpilot.selfdrive.controls.lib.cut_in_recorder import CutInRecorder
 
 
@@ -228,6 +228,8 @@ class RadarD:
     self.cut_in_brake = params.get_bool("CutInBrake")
     self.cut_in_enabled = self.cut_in_brake or params.get_bool("CutInAlert") or params.get_bool("CutInSound")
     self.cut_in_monitor = CutInMonitor(*cut_in_speeds(params))
+    self.cut_in_radar = RadarSideMonitor()   # radar version: cars in the next lane moving towards our path (red frame and sound only)
+    self.cut_in_radar_ok = True
     self.cut_in_recorder = CutInRecorder()   # keeps a small record of every cut-in alert, shown on the device's web page
     self.cut_in_cfg: dict[str, Any] = {}
 
@@ -295,7 +297,33 @@ class RadarD:
 
       if self.cut_in_enabled and self.ready:
         preds = [(l.prob, l.x[0], l.y[0]) if len(l.x) and len(l.y) else (0., 0., 0.) for l in leads_v3]
-        side = self.cut_in_monitor.update(self.current_time, self.v_ego, preds)
+
+        # Radar version. The camera model only recognises a car once it is almost straight ahead, so also watch the radar
+        # points next to our path. This only lights the frame and plays the sound: it never changes leadOne/leadTwo.
+        # Any error just switches this check off.
+        radar_side = NONE
+        radar_info: dict[str, Any] = {"n": len(self.tracks), "ok": self.cut_in_radar_ok}
+        if self.cut_in_radar_ok:
+          try:
+            pos = sm['modelV2'].position
+            path = (list(pos.x), list(pos.y)) if len(pos.x) > 1 and len(pos.x) == len(pos.y) else None
+            lead_one = self.radar_state.leadOne
+            blinker = bool(sm['carState'].leftBlinker or sm['carState'].rightBlinker)
+            radar_side = self.cut_in_radar.update(
+              self.current_time, self.v_ego,
+              [(tid, tr.dRel, tr.yRel, tr.vRel, tr.vLead, tr.measured) for tid, tr in self.tracks.items()], path,
+              lead_one.dRel if lead_one.status else None,
+              lead_one.radarTrackId if lead_one.status and lead_one.radar else -1, blinker)
+            offs = self.cut_in_radar.offs
+            radar_info.update(path=path is not None, blinker=blinker, cand=self.cut_in_radar.cand,
+                              pts=[(tid, tr.dRel, offs[tid], tr.vLead) for tid, tr in self.tracks.items() if tid in offs])
+          except Exception:
+            cloudlog.exception("cut-in radar check failed, switched off")
+            self.cut_in_radar_ok = False
+            radar_side = NONE
+            radar_info = {"n": len(self.tracks), "ok": False}
+
+        side = self.cut_in_monitor.update(self.current_time, self.v_ego, preds, radar_side)
         self.radar_state.cutInLeft = side == LEFT
         self.radar_state.cutInRight = side == RIGHT
         self.radar_state.cutInLowSpeed = self.cut_in_monitor.low_speed
@@ -311,7 +339,7 @@ class RadarD:
           substituted = bool(self.radar_state.leadTwo.status)
 
         self.cut_in_recorder.update(self.current_time, self.v_ego, preds, self.cut_in_monitor, self.radar_state.leadOne,
-                                    substituted, self.cut_in_cfg)
+                                    substituted, self.cut_in_cfg, radar_info)
 
   def publish(self, pm: messaging.PubMaster, lag_ms: float):
     assert self.radar_state is not None

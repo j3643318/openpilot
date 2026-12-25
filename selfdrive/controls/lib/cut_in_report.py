@@ -7,7 +7,7 @@ import time
 
 from cereal import car, log
 from openpilot.common.params import Params
-from openpilot.selfdrive.controls.lib.cut_in_recorder import read_events, log_path
+from openpilot.selfdrive.controls.lib.cut_in_recorder import read_events, read_status, log_path
 
 
 def _settings(params) -> list[str]:
@@ -70,33 +70,62 @@ def _learned(params) -> list[str]:
   return out
 
 
+def _radar_status(path: str | None) -> list[str]:
+  st = read_status(path)
+  if not st:
+    return ["雷達狀態: 還沒有資料 (行駛 20 秒以上才會有)"]
+  return [f"雷達狀態 ({st.get('ts', '')}, {st.get('kph', 0)} km/h): 目前 {st.get('radar_now', 0)} 個目標、最近 20 秒最多 {st.get('radar_max', 0)} 個"
+          f"  行進路線資料 {st.get('path_pct', 0)}%  雷達版判斷: {'正常' if st.get('radar_check_ok') else '已停用'}"
+          f"  開機後提醒 {st.get('alerts', 0)} 次 (雷達 {st.get('radar_alerts', 0)} 次)"]
+
+
 def _event_line(i: int, e: dict) -> str:
   cfg = e.get("cfg", {})
-  if e.get("type") == "cut_in":
+  kind = e.get("type")
+  if kind == "cut_in":
     side = "左" if e.get("side") == "L" else "右"
+    tail = (f"持續{e.get('dur')}s 之後成為前車:{'是' if e.get('became_lead') else '否'} "
+            f"提示音:{'有' if e.get('snd') and cfg.get('sound') else '無'} 提早減速:{'有介入' if e.get('sub') else '無'}")
+    if e.get("src") == "r":
+      r = e.get("r", {})
+      return (f"#{i} {e.get('ts', '')} 切入 {side} {e.get('kph')}km/h 依據雷達 目標{r.get('id')} 前方{r.get('d')}m "
+              f"離中心{abs(r.get('off', 0))}m 每秒靠近{r.get('lv')}m {tail}")
     pred = "2秒後" if e.get("idx") == 1 else "4秒後"
     p = e.get("p", [0, 0, 0])
-    return (f"#{i} {e.get('ts', '')} 切入 {side} {e.get('kph')}km/h 依據{pred}預測 把握[現在 {p[0]} / 2秒 {p[1]} / 4秒 {p[2]}] "
-            f"前方{e.get('x')}m 偏{e.get('y')}m 持續{e.get('dur')}s 之後成為前車:{'是' if e.get('became_lead') else '否'} "
-            f"提示音:{'有' if e.get('snd') and cfg.get('sound') else '無'} 提早減速:{'有介入' if e.get('sub') else '無'}")
-  if e.get("type") == "new_lead_no_alert":
+    return (f"#{i} {e.get('ts', '')} 切入 {side} {e.get('kph')}km/h 依據鏡頭{pred}預測 把握[現在 {p[0]} / 2秒 {p[1]} / 4秒 {p[2]}] "
+            f"前方{e.get('x')}m 偏{e.get('y')}m {tail}")
+  if kind == "side_lead":
+    side = "左" if e.get("side") == "L" else "右"
+    return (f"#{i} {e.get('ts', '')} 雷達看到實際切入 {side} {e.get('kph')}km/h 目標{e.get('id')} 前方{e.get('d')}m "
+            f"{e.get('dt')}秒前還在離中心{abs(e.get('from', 0))}m 當時有提醒:{'有' if e.get('alerted') else '沒有'}"
+            f"{' (自己有打方向燈)' if e.get('blinker') else ''}")
+  if kind == "new_lead_no_alert":
     ld, pv = e.get("lead", [0, 0, 0]), e.get("prev", [0, 0, 0])
-    return f"#{i} {e.get('ts', '')} 可能漏報 {e.get('kph')}km/h 前車突然變成前方{ld[1]}m 偏{ld[2]}m (原本 把握{pv[0]} 前方{pv[1]}m)"
-  return f"#{i} {e.get('ts', '')} {e.get('type')}"
+    return (f"#{i} {e.get('ts', '')} 可能漏報 {e.get('kph')}km/h 鏡頭突然認出前車 前方{ld[1]}m 偏{ld[2]}m (原本 把握{pv[0]} 前方{pv[1]}m)"
+            f"{' (自己有打方向燈)' if e.get('blinker') else ''}")
+  return f"#{i} {e.get('ts', '')} {kind}"
 
 
-def build_report(path: str | None = None, limit: int = 120) -> str:
+def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> str:
+  """raw: 原始資料列最近幾筆 (每筆含事件前幾秒的資料，比較長)。網頁上少列一點，下載檔列多一點"""
   params = Params()
   events = read_events(path, limit)
   cut = [e for e in events if e.get("type") == "cut_in"]
+  by_radar = sum(1 for e in cut if e.get("src") == "r")
   hit = sum(1 for e in cut if e.get("became_lead"))
-  miss = sum(1 for e in events if e.get("type") == "new_lead_no_alert")
-  lines = ["T.O.P 記錄  " + time.strftime("%Y-%m-%d %H:%M:%S"), "(全選複製這一頁的文字貼給 Claude 就可以)", "", "== 設定 =="]
+  real = [e for e in events if e.get("type") == "side_lead" and not e.get("blinker")]
+  real_alerted = sum(1 for e in real if e.get("alerted"))
+  miss = sum(1 for e in events if e.get("type") == "new_lead_no_alert" and not e.get("blinker"))
+  lines = ["T.O.P 記錄  " + time.strftime("%Y-%m-%d %H:%M:%S"), "(全選複製這一頁的文字貼給 Claude 就可以；資料多的時候請改用「下載 T.O.P 記錄檔」)",
+           "", "== 設定 =="]
   lines += _settings(params)
+  lines += _radar_status(path)
   lines += ["", "== 系統學到的數值 =="] + _learned(params)
   lines += ["", f"== 切入記錄 (最近 {len(events)} 筆) ==",
-            f"切入提醒 {len(cut)} 次，其中之後真的成為前車 {hit} 次、沒有成為前車 {len(cut) - hit} 次；可能漏報 {miss} 次"]
+            f"切入提醒 {len(cut)} 次 (雷達 {by_radar} 次、鏡頭 {len(cut) - by_radar} 次)，其中之後真的成為前車 {hit} 次、沒有成為前車 {len(cut) - hit} 次",
+            f"雷達看到的實際切入 {len(real)} 次，其中有提醒 {real_alerted} 次、沒提醒 {len(real) - real_alerted} 次；鏡頭突然認出前車 (可能漏報) {miss} 次 (自己打方向燈時的不計)"]
   lines += [_event_line(i + 1, e) for i, e in enumerate(events)] or ["(還沒有記錄)"]
-  lines += ["", "== 原始資料 =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in events]
+  shown = events[-raw:] if raw > 0 else []
+  lines += ["", f"== 原始資料 (最近 {len(shown)} 筆) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]
   lines += ["", "記錄檔: " + (path or log_path())]
   return "\n".join(lines) + "\n"
