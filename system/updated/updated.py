@@ -34,6 +34,10 @@ OVERLAY_INIT = Path(os.path.join(BASEDIR, ".overlay_init"))
 DAYS_NO_CONNECTIVITY_MAX = 14     # do not allow to engage after this many days
 DAYS_NO_CONNECTIVITY_PROMPT = 10  # send an offroad prompt after this many days
 
+# This device is used without a network connection: never show the "connect to internet" reminder
+# and never block openpilot from starting because it has not been online. Set to False to restore both.
+ALLOW_OFFLINE_USE = True
+
 class UserRequest:
   NONE = 0
   CHECK = 1
@@ -332,7 +336,7 @@ class Updater:
       else:
         extra_text = exception
       set_offroad_alert("Offroad_UpdateFailed", True, extra_text=extra_text)
-    elif failed_count > 0:
+    elif failed_count > 0 and not ALLOW_OFFLINE_USE:
       if dt.days > DAYS_NO_CONNECTIVITY_MAX:
         set_offroad_alert("Offroad_ConnectivityNeeded", True)
       elif dt.days > DAYS_NO_CONNECTIVITY_PROMPT:
