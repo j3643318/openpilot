@@ -987,6 +987,14 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       AlertStatus.normal, AlertSize.small,
       Priority.LOWEST, VisualAlert.none, AudibleAlert.engageBrakehold, .1,),
   },
+
+  EventName.leadDepart: {
+    ET.PERMANENT: Alert(
+      "前車已起步",
+      "請確認號誌與路況",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.leadDepart, 3.),
+  },
 }
 
 

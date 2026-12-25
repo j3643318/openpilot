@@ -41,6 +41,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.warningImmediate: ("warning_immediate.wav", None, MAX_VOLUME),
 
   AudibleAlert.engageBrakehold: ("engage_brakehold.wav", 1, MAX_VOLUME),
+  AudibleAlert.leadDepart: ("lead_depart.wav", 1, MAX_VOLUME),
 }
 
 def check_controls_timeout_alert(sm):
@@ -95,7 +96,7 @@ class Soundd:
 
       # Check if QuietDrive is enabled
       quiet_drive = Params().get_bool("QuietDrive")
-      if quiet_drive and self.current_alert not in [AudibleAlert.warningSoft, AudibleAlert.warningImmediate]:
+      if quiet_drive and self.current_alert not in [AudibleAlert.warningSoft, AudibleAlert.warningImmediate, AudibleAlert.leadDepart]:
         return ret * self.current_volume
 
       while written_frames < frames and (num_loops is None or loops < num_loops):
@@ -115,8 +116,10 @@ class Soundd:
   def update_alert(self, new_alert):
     current_alert_played_once = self.current_alert == AudibleAlert.none or self.current_sound_frame > len(self.loaded_sounds[self.current_alert])
     if self.current_alert != new_alert and (new_alert != AudibleAlert.none or current_alert_played_once):
+      # brake hold is still active after the lead depart alert, don't play its engage sound again
+      skip_sound = self.current_alert == AudibleAlert.leadDepart and new_alert == AudibleAlert.engageBrakehold
       self.current_alert = new_alert
-      self.current_sound_frame = 0
+      self.current_sound_frame = len(self.loaded_sounds[new_alert]) + 1 if skip_sound else 0
 
   def get_audible_alert(self, sm):
     if sm.updated['controlsState']:

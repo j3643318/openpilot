@@ -220,6 +220,7 @@ std::unordered_map<std::string, uint32_t> keys = {
     {"OSM", PERSISTENT},
     {"OSMDownloadLocations", PERSISTENT},
     {"e2e_link", PERSISTENT},
+    {"LeadDepartAlert", PERSISTENT},
     {"LateralAllowed", CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION},
     {"NNFF", PERSISTENT},
     {"NudgelessLaneChange", PERSISTENT},

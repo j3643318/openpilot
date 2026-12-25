@@ -541,12 +541,24 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
     }
   )");
 
+  // Lead Departure Alert is on by default. The default is set here, not in system/manager/manager.py,
+  // because that file is run directly on boot and has to keep its executable bit.
+  if (Params().get("LeadDepartAlert").empty()) {
+    Params().putBool("LeadDepartAlert", true);
+  }
+
   QList<ParamControl*> toggles;
 
   toggles.append(new ParamControl("QuietDrive",
                                   tr("Quiet Drive"),
                                   tr("TOP will display alerts but only play the most important warning sounds. This feature can be toggled while the car is on."),
                                   "../assets/offroad/icon_mute.png",
+                                  this));
+
+  toggles.append(new ParamControl("LeadDepartAlert",
+                                  tr("Lead Departure Alert"),
+                                  tr("Play a chime when the lead car drives off while you are still stopped, for example at a red light. This only reminds the driver: it does not detect traffic lights and does not move the car. The chime also plays in Quiet Drive."),
+                                  "../assets/offroad/icon_road.png",
                                   this));
 
   toggles.append(new ParamControl("OnroadScreenOff",

@@ -1230,6 +1230,14 @@ This may take up to a minute.</source>
         <translation>Openpilot 將只會針對最重要的警示發出警告聲音。可以在汽車啟動時切換此功能。</translation>
     </message>
     <message>
+        <source>Lead Departure Alert</source>
+        <translation>前車起步提醒</translation>
+    </message>
+    <message>
+        <source>Play a chime when the lead car drives off while you are still stopped, for example at a red light. This only reminds the driver: it does not detect traffic lights and does not move the car. The chime also plays in Quiet Drive.</source>
+        <translation>停車時（例如停紅燈），前車開走而您還沒起步，會發出提示音提醒。此功能只提醒駕駛，不會辨識紅綠燈，也不會讓車輛自動前進。開啟安靜模式時仍會發出聲音。</translation>
+    </message>
+    <message>
         <source>Driving Screen Off</source>
         <translation>上路關閉螢幕</translation>
     </message>

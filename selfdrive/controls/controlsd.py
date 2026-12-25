@@ -26,6 +26,7 @@ from openpilot.selfdrive.controls.lib.latcontrol import LatControl, MIN_LATERAL_
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
+from openpilot.selfdrive.controls.lib.lead_depart_monitor import LeadDepartMonitor
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.controls.lib.vehicle_model import VehicleModel
 
@@ -49,6 +50,7 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 EventName = car.CarEvent.EventName
 ButtonType = car.CarState.ButtonEvent.Type
+GearShifter = car.CarState.GearShifter
 SafetyModel = car.CarParams.SafetyModel
 
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
@@ -56,6 +58,7 @@ CSID_MAP = {"1": EventName.roadCameraError, "2": EventName.wideRoadCameraError, 
 ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
 ACTIVE_STATES = (State.enabled, State.softDisabling, State.overriding)
 ENABLED_STATES = (State.preEnabled, *ACTIVE_STATES)
+LEAD_DEPART_IGNORE_GEARS = (GearShifter.park, GearShifter.reverse, GearShifter.unknown)
 
 
 class Controls:
@@ -118,6 +121,7 @@ class Controls:
     self.dp_atl = self.params.get_bool("dp_atl")
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
+    self.lead_depart_enabled = self.params.get_bool("LeadDepartAlert")
 
     # detect sound card presence and ensure successful init
     sounds_available = HARDWARE.get_sound_card_online()
@@ -166,6 +170,7 @@ class Controls:
     self.personality = self.read_personality_param()
     self.v_cruise_helper = VCruiseHelper(self.CP)
     self.recalibrating_seen = False
+    self.lead_depart_monitor = LeadDepartMonitor()
 
     self.nn_alert_shown = False
     self.reverse_acc_change = False
@@ -407,6 +412,16 @@ class Controls:
 
       if self.sm['modelV2'].frameDropPerc > 20:
         self.events.add(EventName.modeldLagging)
+
+    # Alert the driver when the lead car departs while we are still stopped (alert only, no actuation)
+    if self.sm.updated['radarState']:
+      lead = self.sm['radarState'].leadOne
+      ego_stopped = CS.canValid and CS.standstill and CS.gearShifter not in LEAD_DEPART_IGNORE_GEARS
+      lead_visible = self.sm.valid['radarState'] and lead.status
+      lead_departed = self.lead_depart_monitor.update(self.sm.frame * DT_CTRL, ego_stopped, CS.gasPressed,
+                                                      lead_visible, lead.dRel, lead.vLead)
+      if lead_departed and self.lead_depart_enabled:
+        self.events.add(EventName.leadDepart)
 
   def data_sample(self):
     """Receive data from sockets"""
@@ -856,6 +871,7 @@ class Controls:
   def params_thread(self, evt):
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
+      self.lead_depart_enabled = self.params.get_bool("LeadDepartAlert")
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
       self.personality = self.read_personality_param()
       if self.CP.notCar:

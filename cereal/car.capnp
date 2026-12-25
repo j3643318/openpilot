@@ -120,6 +120,7 @@ struct CarEvent @0x9b1657f34caf3ad3 {
     atlDisengageSound @122;
     torqueNNLoad @123;
     automaticBrakehold @124;
+    leadDepart @125;
 
     radarCanErrorDEPRECATED @15;
     communityFeatureDisallowedDEPRECATED @62;
@@ -428,6 +429,9 @@ struct CarControl {
 
       # AleSato's automatic brakehold
       engageBrakehold @9;
+
+      # lead car departed while we are still stopped
+      leadDepart @10;
     }
   }
 
