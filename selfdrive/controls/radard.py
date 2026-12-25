@@ -13,6 +13,7 @@ from openpilot.common.swaglog import cloudlog
 
 from openpilot.common.simple_kalman import KF1D
 from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, LEFT, RIGHT
+from openpilot.selfdrive.controls.lib.cut_in_recorder import CutInRecorder
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -227,6 +228,8 @@ class RadarD:
     self.cut_in_brake = params.get_bool("CutInBrake")
     self.cut_in_enabled = self.cut_in_brake or params.get_bool("CutInAlert") or params.get_bool("CutInSound")
     self.cut_in_monitor = CutInMonitor(*cut_in_speeds(params))
+    self.cut_in_recorder = CutInRecorder()   # keeps a small record of every cut-in alert, shown on the device's web page
+    self.cut_in_cfg: dict[str, Any] = {}
 
   def update(self, sm: messaging.SubMaster, rr):
     self.ready = sm.seen['modelV2']
@@ -285,7 +288,10 @@ class RadarD:
         self.cut_in_params_t = self.current_time
         self.cut_in_brake = self.params.get_bool("CutInBrake")
         self.cut_in_enabled = self.cut_in_brake or self.params.get_bool("CutInAlert") or self.params.get_bool("CutInSound")
-        self.cut_in_monitor.set_speeds(*cut_in_speeds(self.params))
+        speeds = cut_in_speeds(self.params)
+        self.cut_in_monitor.set_speeds(*speeds)
+        self.cut_in_cfg = {"alert": self.params.get_bool("CutInAlert"), "sound": self.params.get_bool("CutInSound"),
+                           "brake": self.cut_in_brake, "brake_kph": speeds[0], "sound_kph": speeds[1]}
 
       if self.cut_in_enabled and self.ready:
         preds = [(l.prob, l.x[0], l.y[0]) if len(l.x) and len(l.y) else (0., 0., 0.) for l in leads_v3]
@@ -298,9 +304,14 @@ class RadarD:
         # Optional, only below the set speed: treat the car that is cutting in as a lead before the model
         # is sure about it, so the normal following distance logic starts making room earlier.
         idx = self.cut_in_monitor.lead_idx
+        substituted = False
         if self.cut_in_brake and idx is not None and self.cut_in_monitor.low_speed and not self.radar_state.leadTwo.status:
           self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[idx], model_v_ego,
                                               low_speed_override=False, prob_threshold=0.)
+          substituted = bool(self.radar_state.leadTwo.status)
+
+        self.cut_in_recorder.update(self.current_time, self.v_ego, preds, self.cut_in_monitor, self.radar_state.leadOne,
+                                    substituted, self.cut_in_cfg)
 
   def publish(self, pm: messaging.PubMaster, lag_ms: float):
     assert self.radar_state is not None

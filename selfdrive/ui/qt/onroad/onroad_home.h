@@ -24,6 +24,9 @@ private:
   OnroadAlerts *alerts;
   CutInFrame *cut_in_frame;
   bool cut_in_frame_enabled = false;
+  // turn signal frame blinking: when each side's signal came on, and whether it was on at the last update
+  double blink_t0[2] = {0.0, 0.0};
+  bool blink_prev[2] = {false, false};
   AnnotatedCameraWidget *nvg;
   QColor bg = bg_colors[STATUS_DISENGAGED];
   QWidget *map = nullptr;

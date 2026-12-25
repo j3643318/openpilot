@@ -101,6 +101,14 @@ def about():
   return render_template("about.html")
 
 
+@app.route("/topdata")
+def top_data():
+  # plain text: current settings, the values the system has learned, and the recent cut-in records
+  from openpilot.selfdrive.controls.lib.cut_in_report import build_report
+  headers = {"Content-Disposition": "attachment; filename=top_data.txt"} if request.args.get("download") else {}
+  return Response(build_report(), mimetype="text/plain", headers=headers)
+
+
 @app.route("/error_logs")
 def error_logs():
   rows = fleet.list_file(fleet.ERROR_LOGS_PATH)

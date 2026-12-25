@@ -282,7 +282,7 @@ void AnnotatedCameraWidget::drawHud(QPainter &p) {
   }
 
   // The turn signals used to be drawn here as small animated icons (drawTimSignals).
-  // They are now shown as an amber C-shaped frame at the screen edge, see OnroadWindow::updateState.
+  // They are now shown as a blinking amber line down the screen edge, see OnroadWindow::updateState.
 }
 
 void AnnotatedCameraWidget::drawText(QPainter &p, int x, int y, const QString &text, int alpha) {

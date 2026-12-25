@@ -86,15 +86,31 @@ void OnroadWindow::updateState(const UIState &s) {
     update();
   }
 
-  // C-shaped frames at the screen edge
+  // marks at the screen edge: red C-shaped frame for a cut-in, a line for our own turn signal
   int frame_left = FRAME_NONE, frame_right = FRAME_NONE;
-  // our own turn signal: amber on that side. Red when the blind spot on that side reports a car,
+  // our own turn signal: an amber line down that side. Red when the blind spot on that side reports a car,
   // like the turn signal icon it replaces, which turned red in that case.
+  // The line blinks like a turn signal: lit for 0.35 s, dark for 0.35 s, starting lit the moment the signal comes on.
+  // The car only reports that the signal is on, not when the lamp itself is lit, so the pace is a typical one.
   if (s.scene.tim_signals) {
-    if (s.scene.turn_signal_left) frame_left = s.scene.blind_spot_left ? FRAME_RED : FRAME_AMBER;
-    if (s.scene.turn_signal_right) frame_right = s.scene.blind_spot_right ? FRAME_RED : FRAME_AMBER;
+    const double now = millis_since_boot();
+    const bool signal[2] = {s.scene.turn_signal_left, s.scene.turn_signal_right};
+    for (int i = 0; i < 2; i++) {
+      if (signal[i] && !blink_prev[i]) {
+        // a side that comes on while the other one is already blinking joins its rhythm, so hazards blink together
+        const int o = 1 - i;
+        blink_t0[i] = (signal[o] && blink_prev[o]) ? blink_t0[o] : now;
+      }
+    }
+    bool lit[2];
+    for (int i = 0; i < 2; i++) {
+      blink_prev[i] = signal[i];
+      lit[i] = signal[i] && (static_cast<long long>((now - blink_t0[i]) / 350.0) % 2 == 0);
+    }
+    if (lit[0]) frame_left = s.scene.blind_spot_left ? LINE_RED : LINE_AMBER;
+    if (lit[1]) frame_right = s.scene.blind_spot_right ? LINE_RED : LINE_AMBER;
   }
-  // cut-in alert: red on the side the car is coming from, shown instead of the amber one
+  // cut-in alert: red C-shaped frame on the side the car is coming from, shown instead of the turn signal line
   SubMaster &sm = *(s.sm);
   if (cut_in_frame_enabled && sm.alive("radarState")) {
     const auto radar_state = sm["radarState"].getRadarState();
