@@ -1234,8 +1234,8 @@ This may take up to a minute.</source>
         <translation>調暗鍵亮度</translation>
     </message>
     <message>
-        <source>Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness.</source>
-        <translation>按下行車畫面右下角的調暗鍵後，螢幕會降到這個亮度；再按一次恢復正常亮度。熄火後會記住按鍵的狀態，出現警告時會暫時恢復正常亮度。</translation>
+        <source>Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings and the cut-in red frame are always shown at normal brightness: while one is on screen the whole screen goes back to normal brightness.</source>
+        <translation>按下行車畫面右下角的調暗鍵後，螢幕會降到這個亮度；再按一次恢復正常亮度。熄火後會記住按鍵的狀態。出現警告或切入紅框時，整個螢幕會暫時恢復正常亮度。</translation>
     </message>
     <message>
         <source>Cut-in Sound and Slowdown Speed</source>

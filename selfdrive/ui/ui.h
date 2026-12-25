@@ -179,6 +179,8 @@ public:
   // quick dim button on the driving screen
   bool dimOn() const { return dim_on; }
   void setDim(bool on);
+  // the backlight is one setting for the whole screen, so while the cut-in red frame is shown the screen is not dimmed
+  void setCutInFrameShown(bool shown) { cut_in_frame_shown = shown; }
 
 private:
   bool awake = false;
@@ -189,6 +191,7 @@ private:
   int last_brightness = 0;
   bool dim_on = false;
   int dim_percent = 5;
+  bool cut_in_frame_shown = false;
   FirstOrderFilter brightness_filter;
   QFuture<void> brightness_future;
 
