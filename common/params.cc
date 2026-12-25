@@ -222,6 +222,7 @@ std::unordered_map<std::string, uint32_t> keys = {
     {"e2e_link", PERSISTENT},
     {"CutInAlert", PERSISTENT},
     {"CutInBrake", PERSISTENT},
+    {"CutInMaxSpeed", PERSISTENT},
     {"CutInSound", PERSISTENT},
     {"LeadDepartAlert", PERSISTENT},
     {"LateralAllowed", CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION},

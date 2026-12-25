@@ -6,9 +6,9 @@ DT = 0.05
 NO_LEAD = (0.0, 0.0, 0.0)
 
 
-def run(scene, duration, v_ego=8.0):
+def run(scene, duration, v_ego=8.0, max_kph=None):
   """scene(t) returns the three lead predictions [(prob, x, y)] * 3. Returns [(t, side, lead_idx)] for every step."""
-  m = CutInMonitor()
+  m = CutInMonitor() if max_kph is None else CutInMonitor(max_kph)
   v = v_ego if callable(v_ego) else (lambda t: v_ego)
   out = []
   for i in range(int(duration / DT)):
@@ -73,15 +73,24 @@ class TestCutInMonitor:
       assert 5.0 < first_on(out) < 7.0
 
   def test_speed_limits(self):
-    assert sides(run(cut_in(5.0), 12.0, v_ego=60 / 3.6)) == {NONE}     # too fast
+    assert sides(run(cut_in(5.0), 12.0, v_ego=61 / 3.6)) == {NONE}     # too fast (60 km/h unless set otherwise)
     assert sides(run(cut_in(5.0), 12.0, v_ego=0.0)) == {NONE}          # stopped
-    assert sides(run(cut_in(5.0), 12.0, v_ego=49 / 3.6)) == {NONE, LEFT}
+    assert sides(run(cut_in(5.0), 12.0, v_ego=59 / 3.6)) == {NONE, LEFT}
     assert sides(run(cut_in(5.0), 12.0, v_ego=5 / 3.6)) == {NONE, LEFT}
 
+  def test_adjustable_speed(self):
+    # the speed limit can be set from 20 to 60 km/h in 5 km/h steps
+    for kph in range(20, 65, 5):
+      assert sides(run(cut_in(5.0), 12.0, v_ego=(kph + 1) / 3.6, max_kph=kph)) == {NONE}
+      assert sides(run(cut_in(5.0), 12.0, v_ego=(kph - 1) / 3.6, max_kph=kph)) == {NONE, LEFT}
+    # values outside the range are pulled back into it
+    assert sides(run(cut_in(5.0), 12.0, v_ego=80 / 3.6, max_kph=200)) == {NONE}
+    assert sides(run(cut_in(5.0), 12.0, v_ego=15 / 3.6, max_kph=0)) == {NONE, LEFT}
+
   def test_speed_hysteresis(self):
-    # hovering around 50 km/h must not make the alert flicker
+    # hovering around the set speed must not make the alert flicker
     rng = random.Random(1)
-    out = run(cut_in(5.0), 9.0, v_ego=lambda t: (51 if t > 6.0 else 49) / 3.6 + rng.gauss(0, 0.05))
+    out = run(cut_in(5.0), 9.0, v_ego=lambda t: (51 if t > 6.0 else 49) / 3.6 + rng.gauss(0, 0.05), max_kph=50)
     on = [s != NONE for _, s, _ in out]
     assert sum(1 for a, b in zip(on, on[1:], strict=False) if a != b) <= 2
 

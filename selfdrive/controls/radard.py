@@ -213,7 +213,11 @@ class RadarD:
     params = Params()
     self.cut_in_brake = params.get_bool("CutInBrake")
     self.cut_in_enabled = self.cut_in_brake or params.get_bool("CutInAlert") or params.get_bool("CutInSound")
-    self.cut_in_monitor = CutInMonitor()
+    try:
+      cut_in_max_kph = int(params.get("CutInMaxSpeed") or 60)   # set in 5 km/h steps in the settings
+    except ValueError:
+      cut_in_max_kph = 60
+    self.cut_in_monitor = CutInMonitor(cut_in_max_kph)
 
   def update(self, sm: messaging.SubMaster, rr):
     self.ready = sm.seen['modelV2']

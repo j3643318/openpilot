@@ -489,6 +489,63 @@ SettingsWindow::SettingsWindow(QWidget *parent) : QFrame(parent) {
   )");
 }
 
+// A settings row with a number and - / + buttons. The number is kept in a param as plain text.
+class StepParamControl : public AbstractControl {
+public:
+  StepParamControl(const QString &param, const QString &title, const QString &desc, const QString &icon,
+                   int min_value, int max_value, int step, int default_value, const QString &unit)
+      : AbstractControl(title, desc, icon), key(param.toStdString()), min_v(min_value), max_v(max_value), step_v(step), unit_text(unit) {
+    const std::string stored = params.get(key);
+    value = stored.empty() ? default_value : atoi(stored.c_str());
+    value = std::clamp(min_v + ((value - min_v + step_v / 2) / step_v) * step_v, min_v, max_v);
+
+    const QString style = R"(
+      QPushButton {
+        border-radius: 50px;
+        font-size: 60px;
+        font-weight: 500;
+        color: #E4E4E4;
+        background-color: #393939;
+      }
+      QPushButton:pressed {
+        background-color: #4a4a4a;
+      }
+    )";
+    QPushButton *minus = new QPushButton("-", this);
+    QPushButton *plus = new QPushButton("+", this);
+    for (QPushButton *b : {minus, plus}) {
+      b->setFixedSize(150, 100);
+      b->setStyleSheet(style);
+    }
+    label = new QLabel(this);
+    label->setAlignment(Qt::AlignCenter);
+    label->setFixedWidth(260);
+    label->setStyleSheet("font-size: 45px; font-weight: 500; color: #E4E4E4;");
+
+    hlayout->addWidget(minus);
+    hlayout->addWidget(label);
+    hlayout->addWidget(plus);
+
+    QObject::connect(minus, &QPushButton::clicked, [this]() { change(-step_v); });
+    QObject::connect(plus, &QPushButton::clicked, [this]() { change(step_v); });
+    label->setText(QString::number(value) + " " + unit_text);
+  }
+
+private:
+  void change(int delta) {
+    value = std::clamp(value + delta, min_v, max_v);
+    params.put(key, std::to_string(value));
+    label->setText(QString::number(value) + " " + unit_text);
+  }
+
+  std::string key;
+  Params params;
+  int min_v, max_v, step_v;
+  int value = 0;
+  QString unit_text;
+  QLabel *label;
+};
+
 TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
   main_layout = new QStackedLayout(this);
   home = new QWidget(this);
@@ -555,7 +612,7 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
     Params().put("ScreenDimLevel", "1");
   }
 
-  QList<ParamControl*> toggles;
+  QList<AbstractControl*> toggles;
 
   toggles.append(new ParamControl("QuietDrive",
                                   tr("Quiet Drive"),
@@ -571,7 +628,7 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
 
   toggles.append(new ParamControl("CutInAlert",
                                   tr("Cut-in Alert Frame"),
-                                  tr("Below 50 km/h, show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Display only: it does not change acceleration or braking. Takes effect on the next drive."),
+                                  tr("Below the speed set in Cut-in Alert Speed, show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Display only: it does not change acceleration or braking. Takes effect on the next drive."),
                                   "../assets/offroad/icon_road.png",
                                   this));
 
@@ -583,9 +640,15 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
 
   toggles.append(new ParamControl("CutInBrake",
                                   tr("Cut-in Early Slowdown"),
-                                  tr("Below 50 km/h, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Takes effect on the next drive."),
+                                  tr("Below the speed set in Cut-in Alert Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Takes effect on the next drive."),
                                   "../assets/offroad/icon_road.png",
                                   this));
+
+  toggles.append(new StepParamControl("CutInMaxSpeed",
+                                      tr("Cut-in Alert Speed"),
+                                      tr("The cut-in alert frame, sound and early slowdown work only below this speed. Adjustable from 20 to 60 km/h in 5 km/h steps. Takes effect on the next drive."),
+                                      "../assets/offroad/icon_road.png",
+                                      20, 60, 5, 60, "km/h"));
 
   toggles.append(new ParamControl("OnroadScreenOff",
                                   tr("Driving Screen Off"),
@@ -684,7 +747,7 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
                                                   "../assets/offroad/icon_metric.png",
                                                   {"2%", "5%", "10%", "20%", "30%"}, 160));
 
-  for (ParamControl *toggle : toggles) {
+  for (AbstractControl *toggle : toggles) {
     if (main_layout->count() != 0) {
       toggle_layout->addWidget(horizontal_line());
     }

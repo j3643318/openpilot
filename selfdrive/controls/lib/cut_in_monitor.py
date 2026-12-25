@@ -8,8 +8,10 @@
 """
 
 # ***** 可以自行微調的數值 *****
-MAX_SPEED = 50 / 3.6       # [m/s] 自車時速低於 50 公里才啟用
-MAX_SPEED_OFF = 55 / 3.6   # [m/s] 啟用後超過 55 公里才關閉，避免在 50 上下反覆開關
+MAX_SPEED_KPH = 60         # [km/h] 自車時速低於這個值才啟用。這是預設值，可在 設定 → T.O.P「切入提醒車速」調整
+MIN_SET_KPH = 20           # [km/h] 設定可以調到的最低車速
+MAX_SET_KPH = 60           # [km/h] 設定可以調到的最高車速
+SPEED_HYST_KPH = 5         # [km/h] 啟用後要超過設定值這麼多才關閉，避免在設定值上下反覆開關
 MIN_SPEED = 1.0            # [m/s] 自車幾乎停住時不提醒
 PROB_2S = 0.30             # 「2 秒後會是前車」的把握超過這個值才算 (調低 = 更早提醒，但誤報變多)
 PROB_4S = 0.45             # 「4 秒後會是前車」的把握超過這個值才算
@@ -37,7 +39,10 @@ def max_dist(v_ego: float) -> float:
 
 
 class CutInMonitor:
-  def __init__(self):
+  def __init__(self, max_speed_kph: float = MAX_SPEED_KPH):
+    max_speed_kph = min(max(max_speed_kph, MIN_SET_KPH), MAX_SET_KPH)
+    self.max_speed = max_speed_kph / 3.6                        # [m/s]
+    self.max_speed_off = (max_speed_kph + SPEED_HYST_KPH) / 3.6  # [m/s]
     self.last_t: float | None = None
     self.reset()
 
@@ -81,9 +86,9 @@ class CutInMonitor:
     self.last_t = t
 
     if self.speed_ok:
-      self.speed_ok = MIN_SPEED * 0.5 < v_ego < MAX_SPEED_OFF
+      self.speed_ok = MIN_SPEED * 0.5 < v_ego < self.max_speed_off
     else:
-      self.speed_ok = MIN_SPEED < v_ego < MAX_SPEED
+      self.speed_ok = MIN_SPEED < v_ego < self.max_speed
 
     cand = self.find(v_ego, leads) if self.speed_ok else None
     self.lead_idx = None
