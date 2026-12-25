@@ -628,25 +628,25 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
 
   toggles.append(new ParamControl("CutInAlert",
                                   tr("Cut-in Alert Frame"),
-                                  tr("Below the speed set in Cut-in Alert Speed, show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Display only: it does not change acceleration or braking. Takes effect on the next drive."),
+                                  tr("Show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Works at any speed, except when nearly stopped. Display only: it does not change acceleration or braking. Takes effect on the next drive."),
                                   "../assets/offroad/icon_road.png",
                                   this));
 
   toggles.append(new ParamControl("CutInSound",
                                   tr("Cut-in Alert Sound"),
-                                  tr("Play one soft tone when a cut-in is detected. Also plays in Quiet Drive. Takes effect on the next drive."),
+                                  tr("Below the speed set in Cut-in Sound and Slowdown Speed, play one soft tone when a cut-in is detected. Also plays in Quiet Drive. Takes effect on the next drive."),
                                   "../assets/offroad/icon_road.png",
                                   this));
 
   toggles.append(new ParamControl("CutInBrake",
                                   tr("Cut-in Early Slowdown"),
-                                  tr("Below the speed set in Cut-in Alert Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Takes effect on the next drive."),
+                                  tr("Below the speed set in Cut-in Sound and Slowdown Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. Takes effect on the next drive."),
                                   "../assets/offroad/icon_road.png",
                                   this));
 
   toggles.append(new StepParamControl("CutInMaxSpeed",
-                                      tr("Cut-in Alert Speed"),
-                                      tr("The cut-in alert frame, sound and early slowdown work only below this speed. Adjustable from 20 to 60 km/h in 5 km/h steps. Takes effect on the next drive."),
+                                      tr("Cut-in Sound and Slowdown Speed"),
+                                      tr("The cut-in sound and the early slowdown work only below this speed. The red frame is not affected: it works at any speed. Adjustable from 20 to 60 km/h in 5 km/h steps. Takes effect on the next drive."),
                                       "../assets/offroad/icon_road.png",
                                       20, 60, 5, 60, "km/h"));
 

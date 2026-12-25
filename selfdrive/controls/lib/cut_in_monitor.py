@@ -3,12 +3,13 @@
 
 鏡頭模型除了回報「現在的前車」，還會預測「2 秒後」和「4 秒後」會變成前車的那台車，連同它現在的位置。
 原本的程式只在把握超過五成時採用 2 秒後的預測，4 秒後的預測沒有使用。
-這裡在低速時把兩組預測都拿來用：預測的那台車現在還偏在左邊或右邊、又不是目前的前車，就視為正在切入。
+這裡把兩組預測都拿來用：預測的那台車現在還偏在左邊或右邊、又不是目前的前車，就視為正在切入。
+切入的判斷不分車速 (畫面紅框用)；另外回報「現在是否低於設定車速」(提示音和提早減速用)。
 只負責判斷，不直接控制油門或煞車。
 """
 
 # ***** 可以自行微調的數值 *****
-MAX_SPEED_KPH = 60         # [km/h] 自車時速低於這個值才啟用。這是預設值，可在 設定 → T.O.P「切入提醒車速」調整
+MAX_SPEED_KPH = 60         # [km/h] 提示音和提早減速只在低於這個車速時作用 (紅框不受限)。這是預設值，可在 設定 → T.O.P 調整
 MIN_SET_KPH = 20           # [km/h] 設定可以調到的最低車速
 MAX_SET_KPH = 60           # [km/h] 設定可以調到的最高車速
 SPEED_HYST_KPH = 5         # [km/h] 啟用後要超過設定值這麼多才關閉，避免在設定值上下反覆開關
@@ -49,7 +50,9 @@ class CutInMonitor:
   def reset(self) -> None:
     self.side = NONE                    # 目前提醒的方向: NONE / LEFT / RIGHT
     self.lead_idx: int | None = None    # 正在切入的是哪一組預測 (1 = 2 秒後, 2 = 4 秒後)，沒有就是 None
-    self.speed_ok = False
+    self.low_speed = False              # 正在提醒，而且車速低於設定值 (提示音和提早減速看這個)
+    self.moving = False
+    self.below_set = False
     self.pending_side = NONE
     self.pending_t = 0.0
     self.seen_t = 0.0
@@ -85,12 +88,12 @@ class CutInMonitor:
       self.reset()
     self.last_t = t
 
-    if self.speed_ok:
-      self.speed_ok = MIN_SPEED * 0.5 < v_ego < self.max_speed_off
-    else:
-      self.speed_ok = MIN_SPEED < v_ego < self.max_speed
+    # 幾乎停住時不判斷；除此之外不分車速
+    self.moving = v_ego > (MIN_SPEED * 0.5 if self.moving else MIN_SPEED)
+    # 是否低於設定車速
+    self.below_set = v_ego < (self.max_speed_off if self.below_set else self.max_speed)
 
-    cand = self.find(v_ego, leads) if self.speed_ok else None
+    cand = self.find(v_ego, leads) if self.moving else None
     self.lead_idx = None
 
     if cand is None:
@@ -118,4 +121,5 @@ class CutInMonitor:
       elif t - self.seen_t > HOLD_TIME:
         self.side = NONE
 
+    self.low_speed = self.side != NONE and self.below_set
     return self.side

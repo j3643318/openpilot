@@ -425,8 +425,9 @@ class Controls:
       if lead_departed and self.lead_depart_enabled:
         self.events.add(EventName.leadDepart)
 
-    # Optional sound when a car from the next lane cuts in. The red frame on screen is drawn by the UI from radarState.
-    cut_in = self.sm.valid['radarState'] and (self.sm['radarState'].cutInLeft or self.sm['radarState'].cutInRight)
+    # Optional sound when a car from the next lane cuts in while driving below the set speed.
+    # The red frame on screen is drawn by the UI from radarState, at any speed.
+    cut_in = self.sm.valid['radarState'] and self.sm['radarState'].cutInLowSpeed
     if cut_in and not self.cut_in_prev and self.cut_in_sound:
       self.events.add(EventName.cutIn)
     self.cut_in_prev = cut_in

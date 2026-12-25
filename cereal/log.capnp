@@ -619,6 +619,7 @@ struct RadarState @0x9a185389d6fdd05f {
   # a car from the next lane is cutting in front of us (cut-in alert)
   cutInLeft @13 :Bool;
   cutInRight @14 :Bool;
+  cutInLowSpeed @15 :Bool;  # same, but only while driving below the speed set for the cut-in sound and early slowdown
 
   struct LeadData {
     dRel @0 :Float32;

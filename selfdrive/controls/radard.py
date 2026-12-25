@@ -276,11 +276,12 @@ class RadarD:
         side = self.cut_in_monitor.update(self.current_time, self.v_ego, preds)
         self.radar_state.cutInLeft = side == LEFT
         self.radar_state.cutInRight = side == RIGHT
+        self.radar_state.cutInLowSpeed = self.cut_in_monitor.low_speed
 
-        # Optional: treat the car that is cutting in as a lead before the model is sure about it,
-        # so the normal following distance logic starts making room earlier.
+        # Optional, only below the set speed: treat the car that is cutting in as a lead before the model
+        # is sure about it, so the normal following distance logic starts making room earlier.
         idx = self.cut_in_monitor.lead_idx
-        if self.cut_in_brake and idx is not None and not self.radar_state.leadTwo.status:
+        if self.cut_in_brake and idx is not None and self.cut_in_monitor.low_speed and not self.radar_state.leadTwo.status:
           self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[idx], model_v_ego,
                                               low_speed_override=False, prob_threshold=0.)
 
