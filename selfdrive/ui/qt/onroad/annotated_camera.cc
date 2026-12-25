@@ -281,10 +281,8 @@ void AnnotatedCameraWidget::drawHud(QPainter &p) {
     drawDrivingPersonalities(p);
   }
 
-  // Animated turn signals
-  if (timSignals && (turnSignalLeft || turnSignalRight)) {
-    drawTimSignals(p);
-  }
+  // The turn signals used to be drawn here as small animated icons (drawTimSignals).
+  // They are now shown as an amber C-shaped frame at the screen edge, see OnroadWindow::updateState.
 }
 
 void AnnotatedCameraWidget::drawText(QPainter &p, int x, int y, const QString &text, int alpha) {

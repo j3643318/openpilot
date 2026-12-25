@@ -86,14 +86,22 @@ void OnroadWindow::updateState(const UIState &s) {
     update();
   }
 
-  // cut-in alert: red C-shaped frame on the side the car is coming from
-  int cut_in_side = 0;
+  // C-shaped frames at the screen edge
+  int frame_left = FRAME_NONE, frame_right = FRAME_NONE;
+  // our own turn signal: amber on that side. Red when the blind spot on that side reports a car,
+  // like the turn signal icon it replaces, which turned red in that case.
+  if (s.scene.tim_signals) {
+    if (s.scene.turn_signal_left) frame_left = s.scene.blind_spot_left ? FRAME_RED : FRAME_AMBER;
+    if (s.scene.turn_signal_right) frame_right = s.scene.blind_spot_right ? FRAME_RED : FRAME_AMBER;
+  }
+  // cut-in alert: red on the side the car is coming from, shown instead of the amber one
   SubMaster &sm = *(s.sm);
   if (cut_in_frame_enabled && sm.alive("radarState")) {
     const auto radar_state = sm["radarState"].getRadarState();
-    cut_in_side = radar_state.getCutInLeft() ? 1 : (radar_state.getCutInRight() ? 2 : 0);
+    if (radar_state.getCutInLeft()) frame_left = FRAME_RED;
+    if (radar_state.getCutInRight()) frame_right = FRAME_RED;
   }
-  cut_in_frame->setSide(cut_in_side);
+  cut_in_frame->setSides(frame_left, frame_right);
 }
 
 void OnroadWindow::resizeEvent(QResizeEvent *event) {
@@ -175,7 +183,7 @@ void OnroadWindow::offroadTransition(bool offroad) {
   alerts->clear();
 
   cut_in_frame_enabled = !offroad && Params().getBool("CutInAlert");
-  cut_in_frame->setSide(0);
+  cut_in_frame->setSides(FRAME_NONE, FRAME_NONE);
 }
 
 void OnroadWindow::primeChanged(bool prime) {

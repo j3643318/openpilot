@@ -8,15 +8,15 @@
 #include <QWidget>
 #include <QtMath>
 
-// Red C-shaped frame along the left screen edge, shown when a car from the next lane is cutting in.
-// For a car coming from the right the same picture is drawn mirrored.
-inline QImage makeCutInFrameImage(const QSize &sz) {
+// C-shaped frame along the left screen edge. For the right side the same picture is drawn mirrored.
+// Red: a car from the next lane is cutting in. Amber: our own turn signal on that side is on.
+enum SideFrameColor { FRAME_NONE = 0, FRAME_RED = 1, FRAME_AMBER = 2 };
+
+inline QImage makeCutInFrameImage(const QSize &sz, const QColor &red, const QColor &glow) {
   const qreal w = sz.width(), h = sz.height();
   const qreal t = 46;          // thickness of the frame
   const qreal r = 70;          // radius of the outer corners
   const qreal arm = w * 0.30;  // how far the top and bottom arms reach toward the middle
-  const QColor red(255, 66, 64);   // the frame itself
-  const QColor glow(255, 40, 40);  // soft glow around it
 
   QImage img(QSize(qMax(1, qCeil(arm) + 1), qMax(1, sz.height())), QImage::Format_ARGB32_Premultiplied);
   img.fill(Qt::transparent);
@@ -50,7 +50,7 @@ inline QImage makeCutInFrameImage(const QSize &sz) {
   return img;
 }
 
-// Transparent overlay covering the whole driving screen, border included. side: 0 = hidden, 1 = left, 2 = right
+// Transparent overlay covering the whole driving screen, border included. Each side has its own colour (SideFrameColor).
 class CutInFrame : public QWidget {
 public:
   explicit CutInFrame(QWidget *parent = nullptr) : QWidget(parent) {
@@ -59,30 +59,37 @@ public:
     hide();
   }
 
-  void setSide(int side) {
-    if (side != side_) {
-      side_ = side;
-      setVisible(side_ != 0);
+  void setSides(int left, int right) {
+    left = qBound(0, left, 2);
+    right = qBound(0, right, 2);
+    if (left != left_ || right != right_) {
+      left_ = left;
+      right_ = right;
+      setVisible(left_ != FRAME_NONE || right_ != FRAME_NONE);
       update();
     }
   }
 
 protected:
   void resizeEvent(QResizeEvent *event) override {
-    img_ = makeCutInFrameImage(event->size());
+    img_[FRAME_RED] = makeCutInFrameImage(event->size(), QColor(255, 66, 64), QColor(255, 40, 40));
+    img_[FRAME_AMBER] = makeCutInFrameImage(event->size(), QColor(255, 170, 0), QColor(255, 140, 0));
   }
 
   void paintEvent(QPaintEvent *event) override {
-    if (side_ == 0 || img_.isNull()) return;
     QPainter p(this);
-    if (side_ == 2) {
+    if (left_ != FRAME_NONE) {
+      p.drawImage(0, 0, img_[left_]);
+    }
+    if (right_ != FRAME_NONE) {
       p.translate(width(), 0);
       p.scale(-1, 1);
+      p.drawImage(0, 0, img_[right_]);
     }
-    p.drawImage(0, 0, img_);
   }
 
 private:
-  int side_ = 0;
-  QImage img_;
+  int left_ = FRAME_NONE;
+  int right_ = FRAME_NONE;
+  QImage img_[3];
 };
