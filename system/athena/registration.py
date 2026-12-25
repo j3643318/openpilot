@@ -68,7 +68,8 @@ def register(show_spinner=False) -> str | None:
       try:
         register_token = jwt.encode({'register': True, 'exp': datetime.utcnow() + timedelta(hours=1)}, private_key, algorithm='RS256')
         cloudlog.info("getting pilotauth")
-        resp = api_get("v2/pilotauth/", method='POST', timeout=15,
+        # at boot (show_spinner) keep it short, the device may be used without any network
+        resp = api_get("v2/pilotauth/", method='POST', timeout=5 if show_spinner else 15,
                        imei=imei1, imei2=imei2, serial=serial, public_key=public_key, register_token=register_token)
 
         if resp.status_code in (402, 403):
@@ -80,6 +81,11 @@ def register(show_spinner=False) -> str | None:
         break
       except Exception:
         cloudlog.exception("failed to authenticate")
+        if show_spinner:
+          # At boot only try once. Retrying here kept the boot waiting for more than a minute on every
+          # start when there is no network. Nothing is saved, so the next boot simply tries again.
+          spinner.close()
+          return UNREGISTERED_DONGLE_ID
         backoff = min(backoff + 1, 15)
         time.sleep(backoff)
 
