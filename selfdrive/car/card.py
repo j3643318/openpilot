@@ -18,7 +18,7 @@ from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
-from opendbc.car.toyota.values import TSS2_CAR, ToyotaFlags
+from opendbc.car.toyota.values import RADAR_ACC_CAR, TSS2_CAR, ToyotaFlags
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.car_specific import MockCarState
@@ -155,7 +155,13 @@ class Car:
     if top_params & structs.TopFlags.LateralALKA:
       self.CP.alternativeExperience |= ALTERNATIVE_EXPERIENCE.ALKA
 
-    auto_brakehold = self.params.get_bool("AleSato_AutomaticBrakeHold") and self.CP.carFingerprint in TSS2_CAR and not (self.CP.flags & ToyotaFlags.HYBRID.value)
+    # ALLOW_AEB makes the panda stop passing the camera's PRE_COLLISION_2 message on while the car is stopped, so that the
+    # automatic brake hold can send its own. It must only be set when the car code really sends that replacement:
+    # the condition below is the one used in opendbc/car/toyota/carstate.py and carcontroller.py.
+    # It used to read "not hybrid" here while the car code requires a hybrid. On a car without the hybrid flag that left the
+    # message blocked with nothing sent in its place whenever the car stood still, which the car reports as a fault.
+    auto_brakehold = self.params.get_bool("AleSato_AutomaticBrakeHold") and self.CP.carFingerprint in (TSS2_CAR - RADAR_ACC_CAR) and \
+                     bool(self.CP.flags & ToyotaFlags.HYBRID.value) and not (self.CP.flags & ToyotaFlags.SECOC.value)
     if auto_brakehold:
       self.CP.alternativeExperience |= ALTERNATIVE_EXPERIENCE.ALLOW_AEB
 
