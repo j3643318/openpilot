@@ -43,6 +43,15 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.engageBrakehold: ("engage_brakehold.wav", 1, MAX_VOLUME),
 }
 
+# Extra one-shot sounds that are not alerts: they are requested by a flag in radarState and play once on its rising edge,
+# on top of whatever alert sound is playing. (flag in radarState, switch in the settings, file name)
+extra_sound_list: list[tuple[str, str, str]] = [
+  ("leadDepart", "LeadDepartAlert", "lead_depart.wav"),   # the stopped car in front has driven off
+  ("cutInSound", "CutInSound", "cut_in.wav"),             # a car from the next lane is cutting in
+]
+EXTRA_MIN_VOLUME = 0.3   # the extra sounds are soft, do not let them drop to the quietest alert volume
+
+
 def check_selfdrive_timeout_alert(sm):
   ss_missing = time.monotonic() - sm.recv_time['selfdriveState']
 
@@ -71,6 +80,12 @@ class Soundd:
     except Exception:
       self.quiet_drive = 0
 
+    # extra one-shot sounds
+    self.extra_playing: list[list] = []                       # [samples, next frame] of each sound being played
+    self.extra_flag_prev = {flag: False for flag, _, _ in extra_sound_list}
+    self.extra_enabled = {flag: False for flag, _, _ in extra_sound_list}
+    self.extra_params_t = 0.0
+
   def load_sounds(self):
     self.loaded_sounds: dict[int, np.ndarray] = {}
 
@@ -85,6 +100,17 @@ class Soundd:
 
         length = wavefile.getnframes()
         self.loaded_sounds[sound] = np.frombuffer(wavefile.readframes(length), dtype=np.int16).astype(np.float32) / (2**16/2)
+
+    # extra one-shot sounds: a missing or unusable file only disables that one sound
+    self.extra_sounds: dict[str, np.ndarray] = {}
+    for flag, _, filename in extra_sound_list:
+      try:
+        with wave.open(BASEDIR + "/selfdrive/assets/sounds/" + filename, 'r') as wavefile:
+          if wavefile.getnchannels() == 1 and wavefile.getsampwidth() == 2 and wavefile.getframerate() == SAMPLE_RATE:
+            data = wavefile.readframes(wavefile.getnframes())
+            self.extra_sounds[flag] = np.frombuffer(data, dtype=np.int16).astype(np.float32) / (2**16/2)
+      except Exception:
+        cloudlog.exception(f"soundd: could not load {filename}")
 
   def get_sound_data(self, frames): # get "frames" worth of data from the current alert sound, looping when required
 
@@ -107,7 +133,41 @@ class Soundd:
 
       if self.quiet_drive and self.current_alert in [AudibleAlert.engage, AudibleAlert.disengage]:
         self.current_volume = 0
-    return ret * self.current_volume
+    ret = ret * self.current_volume
+
+    # mix in the extra one-shot sounds
+    if self.extra_playing:
+      volume = max(self.current_volume, EXTRA_MIN_VOLUME)
+      for item in list(self.extra_playing):
+        data, pos = item
+        n = min(frames, len(data) - pos)
+        if n > 0:
+          ret[:n] += data[pos:pos + n] * volume
+          item[1] = pos + n
+        if item[1] >= len(data):
+          self.extra_playing.remove(item)
+      np.clip(ret, -1.0, 1.0, out=ret)
+    return ret
+
+  def update_extra_sounds(self, sm):
+    # the switches can be changed while driving: check them every two seconds
+    now = time.monotonic()
+    if now - self.extra_params_t > 2.0:
+      self.extra_params_t = now
+      for flag, param, _ in extra_sound_list:
+        try:
+          self.extra_enabled[flag] = self.params.get_bool(param)
+        except Exception:
+          self.extra_enabled[flag] = False
+
+    if not sm.updated['radarState']:
+      return
+    for flag, _, _ in extra_sound_list:
+      value = bool(getattr(sm['radarState'], flag)) and sm.valid['radarState']
+      if value and not self.extra_flag_prev[flag] and self.extra_enabled[flag] and flag in self.extra_sounds:
+        if len(self.extra_playing) < 4:
+          self.extra_playing.append([self.extra_sounds[flag], 0])
+      self.extra_flag_prev[flag] = value
 
   def callback(self, data_out: np.ndarray, frames: int, time, status) -> None:
     if status:
@@ -146,7 +206,7 @@ class Soundd:
     # sounddevice must be imported after forking processes
     import sounddevice as sd
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure'])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'radarState'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
@@ -160,6 +220,7 @@ class Soundd:
           self.current_volume = self.calculate_volume(float(self.spl_filter_weighted.x))
 
         self.get_audible_alert(sm)
+        self.update_extra_sounds(sm)
 
         rk.keep_time()
 
