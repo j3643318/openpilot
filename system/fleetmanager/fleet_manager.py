@@ -35,6 +35,15 @@ app = Flask(__name__)
 def home_page():
   return render_template("index.html")
 
+@app.route("/topdata")
+def top_data():
+  # plain text: current settings, the values the system has learned, and the recent cut-in records
+  from openpilot.selfdrive.controls.lib.cut_in_report import build_report
+  # the page lists the raw data of the latest events only (easier to copy on a phone), the downloaded file has all of it
+  download = bool(request.args.get("download"))
+  headers = {"Content-Disposition": "attachment; filename=top_data.txt"} if download else {}
+  return Response(build_report(raw=150 if download else 40), mimetype="text/plain", headers=headers)
+
 @app.errorhandler(500)
 def internal_error(exception):
   print('500 error caught')

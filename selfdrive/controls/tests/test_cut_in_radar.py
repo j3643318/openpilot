@@ -1,0 +1,278 @@
+import math
+import random
+
+from openpilot.selfdrive.controls.lib.cut_in_monitor import (CutInMonitor, RadarSideMonitor, NONE, LEFT, RIGHT, MAX_TIME, ON_TIME, R_ON_TIME,
+                                                             R_BLINKER_HOLD, RADAR_TO_CAMERA, path_lateral, sideways_move)
+
+DT = 0.05
+XS = [0.0, 2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 150.0]
+STRAIGHT = (XS, [0.0] * len(XS))
+NO_LEAD = (0.0, 0.0, 0.0)
+
+
+def curve(k):
+  """A path that bends to the right (model y is positive to the right)."""
+  return (XS, [k * x * x for x in XS])
+
+
+def run(scene, duration, v_ego=10.0, path=STRAIGHT, lead=(None, -1), blinker=lambda t: False):
+  """scene(t) returns the radar points [(id, dRel, yRel(left positive), vRel, vLead, measured)].
+  Returns [(t, side)] of the radar check alone; run.cands holds the picked target of every step."""
+  m = RadarSideMonitor()
+  out, cands = [], []
+  for i in range(int(duration / DT)):
+    t = i * DT
+    side = m.update(t, v_ego, scene(t), path(t) if callable(path) else path, lead[0], lead[1], blinker(t))
+    out.append((t, side))
+    cands.append(m.cand)
+  run.cands = cands
+  run.monitor = m
+  return out
+
+
+def sides(out):
+  return {s for _, s in out}
+
+
+def first(out):
+  return next((t for t, s in out if s != NONE), None)
+
+
+def mover(t, start=3.3, speed=0.8, t0=2.0, d=20.0, tid=7, v_lead=10.0, sign=1.0, stop_at=0.0):
+  """A car in the next lane (left for sign=1) that starts moving over at t0 with the given sideways speed."""
+  off = max(start - max(t - t0, 0.0) * speed, stop_at)
+  return [(tid, d, sign * off, v_lead - 10.0, v_lead, True)]
+
+
+class TestRadarSideMonitor:
+  def test_lane_change_from_the_left(self):
+    out = run(mover, 8.0)
+    assert sides(out) == {NONE, LEFT}
+    t = first(out)
+    # alerted within a second of the car starting to move, while it is still mostly in its own lane
+    assert t - 2.0 < 1.0 and 3.3 - (t - 2.0) * 0.8 > 2.5
+    assert run.cands[int(t / DT)]["id"] == 7 and run.cands[int(t / DT)]["lv"] > 0.6
+
+  def test_lane_change_from_the_right(self):
+    out = run(lambda t: mover(t, sign=-1.0), 8.0)
+    assert sides(out) == {NONE, RIGHT}
+
+  def test_slow_squeeze_in_a_jam(self):
+    # 0.5 m/s sideways at 6 m ahead while crawling
+    out = run(lambda t: mover(t, start=2.6, speed=0.5, d=6.0, v_lead=3.0), 8.0, v_ego=3.0)
+    assert sides(out) == {NONE, LEFT}
+
+  def test_car_staying_in_its_lane(self):
+    for off in (3.4, 2.8, 2.2, 1.6):
+      assert sides(run(lambda t, off=off: [(3, 18.0, off, 0.0, 10.0, True)], 20.0)) == {NONE}
+
+  def test_noisy_neighbour_does_not_alert(self):
+    # radar sideways position is noisy: a car that keeps its lane must not trigger
+    for seed in range(8):
+      rnd = random.Random(seed)
+      out = run(lambda t, rnd=rnd: [(3, 18.0 + rnd.gauss(0, 0.2), 2.2 + rnd.gauss(0, 0.12), 0.0, 10.0, True)], 120.0)
+      assert sides(out) == {NONE}, seed
+
+  def test_slow_drift_is_ignored(self):
+    assert sides(run(lambda t: mover(t, start=2.6, speed=0.15), 12.0)) == {NONE}
+    assert sides(run(lambda t: mover(t, start=3.0, speed=0.25), 12.0)) == {NONE}
+
+  def test_small_wobble_towards_us_is_ignored(self):
+    # moves 0.25 m towards us in half a second and stays there
+    assert sides(run(lambda t: [(3, 12.0, 2.6 - 0.25 * min(max(t - 3.0, 0.0) / 0.5, 1.0), 0.0, 10.0, True)], 10.0)) == {NONE}
+
+  def test_car_that_appears_already_moving_over(self):
+    # an overtaking car enters the radar's view 8 m ahead while already cutting across at 2 m/s (seen in a real drive):
+    # the alert must not wait a full second for history
+    def scene(t):
+      return [] if t < 3.0 else [(7, 8.0 + 3.0 * (t - 3.0), max(3.4 - 2.0 * (t - 3.0), 0.0), 3.0, 14.0, True)]
+    t = first(run(scene, 8.0, v_ego=11.0))
+    assert t is not None and t - 3.0 <= 0.55 and 3.4 - 2.0 * (t - 3.0) > 2.2
+
+  def test_far_targets_need_a_bigger_move(self):
+    # at 32 m the radar's sideways reading wanders by half a metre: not a cut-in (seen in a real drive as a false alert)
+    offs = [-2.82, -2.71, -2.06, -2.4, -2.21, -2.17, -2.3, -2.2]
+    def scene(t):
+      k = max(t - 3.0, 0.0) / 0.2
+      i = min(int(k), len(offs) - 2)
+      f = min(k - i, 1.0)
+      return [] if t < 3.0 else [(7, 32.4, offs[i] + (offs[i + 1] - offs[i]) * f, 0.0, 10.7, True)]
+    assert sides(run(scene, 8.0, v_ego=10.6)) == {NONE}
+    # the same movement at 12 m is one
+    assert sides(run(lambda t: [(q[0], 12.0, *q[2:]) for q in scene(t)], 8.0, v_ego=10.6)) == {NONE, RIGHT}
+
+  def test_radar_renumbering_keeps_the_history(self):
+    # the radar gives the same car a new number in the middle of its move, and now measures a point 0.1 m further out
+    def scene(t):
+      off = 3.0 - 0.6 * max(t - 2.0, 0.0)
+      return [(5, 10.0, off, 0.0, 10.0, True)] if t < 2.6 else [(6, 10.2, off + 0.1, 0.0, 10.2, True)]
+    t_new = first(run(scene, 6.0))
+    cand = run.cands[int(t_new / DT)]
+    assert cand["id"] == 6 and abs(cand["lv"] - 0.6) < 0.15
+    # starting from scratch at 2.6 s would need at least 0.5 s of history; with the hand-over the alert comes almost as
+    # early as for one unbroken track
+    t_same = first(run(lambda t: [(5, 10.0, 3.0 - 0.6 * max(t - 2.0, 0.0), 0.0, 10.0, True)], 6.0))
+    assert t_new - 2.6 < 0.4 and t_new - t_same <= 0.2
+
+  def test_no_hand_over_to_a_different_car(self):
+    # a track vanishes and another car's track appears 2 m further ahead / 0.8 m further in: its history must start empty
+    def scene(t):
+      return [(5, 10.0, 2.9, 0.0, 10.0, True)] if t < 3.0 else [(6, 12.5, 2.1, 0.0, 10.0, True)]
+    assert sides(run(scene, 8.0)) == {NONE}
+    assert sides(run(lambda t: [(5, 10.0, 2.9, 0.0, 10.0, True)] if t < 3.0 else [(6, 10.0, 2.1, 0.0, 10.0, True)], 8.0)) == {NONE}
+
+  def test_second_track_on_the_same_car_is_not_a_movement(self):
+    # a second radar point appears on the near side of a car that keeps its lane, 0.45 m closer to us than the first
+    def scene(t):
+      pts = [(5, 10.0, 2.7, 0.0, 10.0, True)]
+      return pts + [(6, 10.1, 2.25, 0.0, 10.0, True)] if t >= 3.0 else pts
+    assert sides(run(scene, 8.0)) == {NONE}
+    # the first point disappears and only the nearer one is left
+    assert sides(run(lambda t: scene(t)[1:] if t >= 4.0 else scene(t), 8.0)) == {NONE}
+
+  def test_things_that_are_not_traffic_in_our_direction(self):
+    assert sides(run(lambda t: mover(t, v_lead=0.0), 8.0)) == {NONE}     # guard rail, parked car
+    assert sides(run(lambda t: mover(t, v_lead=-12.0), 8.0)) == {NONE}   # oncoming
+    assert sides(run(lambda t: [(7, 20.0, max(3.3 - max(t - 2, 0) * 0.8, 0), 0.0, 10.0, False)], 8.0)) == {NONE}   # not measured
+
+  def test_only_cars_that_end_up_between_us_and_the_lead(self):
+    assert sides(run(mover, 8.0, lead=(15.0, 1))) == {NONE}              # goes in front of our lead
+    assert sides(run(mover, 8.0, lead=(21.0, 1))) == {NONE}              # level with our lead
+    assert sides(run(mover, 8.0, lead=(40.0, 1))) == {NONE, LEFT}
+    assert sides(run(mover, 8.0, lead=(40.0, 7))) == {NONE}              # it is our lead already
+
+  def test_range(self):
+    assert sides(run(lambda t: mover(t, d=1.5), 8.0)) == {NONE}          # too close: radar glitches
+    assert sides(run(lambda t: mover(t, d=45.0), 8.0)) == {NONE}         # too far for 36 km/h
+    assert sides(run(lambda t: mover(t, d=30.0), 8.0, v_ego=25.0)) == {NONE, LEFT}
+    assert sides(run(lambda t: mover(t, d=45.0, speed=0.5), 8.0, v_ego=25.0)) == {NONE}   # this far out the sideways reading is too shaky for 0.5 m/s
+
+  def test_car_pulling_away_is_ignored(self):
+    assert sides(run(lambda t: mover(t, v_lead=16.0), 8.0)) == {NONE}
+    assert sides(run(lambda t: mover(t, v_lead=16.0, d=8.0), 8.0)) == {NONE, LEFT}   # but not when it is right in front of the bumper
+
+  def test_own_blinker(self):
+    assert sides(run(mover, 8.0, blinker=lambda t: True)) == {NONE}
+    # blinker switched off at t=3: stays quiet for R_BLINKER_HOLD, the car is in front by then
+    out = run(lambda t: mover(t, speed=0.5), 12.0, blinker=lambda t: t < 3.0)
+    assert first(out) is None or first(out) >= 3.0 + R_BLINKER_HOLD
+
+  def test_standing_still(self):
+    assert sides(run(mover, 8.0, v_ego=0.5)) == {NONE}
+
+  def test_curve_does_not_look_like_a_cut_in(self):
+    # We close in on a car that stays 3 m left of our path on a bend. In the car's own frame its sideways position
+    # changes a lot; relative to the path it does not.
+    k = 0.004
+    def scene(t):
+      d = 34.0 - 1.5 * t
+      return [(5, d, 3.0 - k * (d + RADAR_TO_CAMERA) ** 2, -1.5, 8.5, True)]
+    assert sides(run(scene, 14.0, path=curve(k))) == {NONE}
+    # the same radar points on a straight road really are a car moving over
+    assert sides(run(scene, 14.0, path=curve(-k))) != {NONE}
+
+  def test_cut_in_on_a_curve(self):
+    k = 0.004
+    def scene(t):
+      d = 20.0
+      off = max(3.3 - max(t - 2.0, 0.0) * 0.8, 0.0)
+      return [(5, d, -off - k * (d + RADAR_TO_CAMERA) ** 2, 0.0, 10.0, True)]
+    assert sides(run(scene, 8.0, path=curve(k))) == {NONE, RIGHT}
+
+  def test_no_path_no_alert(self):
+    assert sides(run(mover, 8.0, path=None)) == {NONE}
+    assert sides(run(mover, 8.0, path=([], []))) == {NONE}
+    assert sides(run(mover, 8.0, path=([0.0, 1.0], [float("nan")] * 2))) == {NONE}
+
+  def test_track_jump_is_not_a_movement(self):
+    # the radar reuses a track for another object: 3.2 m -> 1.4 m in one step
+    assert sides(run(lambda t: [(9, 20.0, 3.2 if t < 3.0 else 1.4, 0.0, 10.0, True)], 8.0)) == {NONE}
+    # a track that drops out and comes back somewhere else
+    def scene(t):
+      if 3.0 <= t < 3.5:
+        return []
+      return [(9, 20.0, 3.0 if t < 3.0 else 1.6, 0.0, 10.0, True)]
+    assert sides(run(scene, 8.0)) == {NONE}
+
+  def test_closest_one_wins(self):
+    out = run(lambda t: mover(t, d=25.0, tid=1) + mover(t, d=12.0, tid=2, sign=-1.0), 8.0)
+    t = first(out)
+    assert out[int(t / DT)][1] == RIGHT and run.cands[int(t / DT)]["id"] == 2
+
+  def test_history_is_dropped_with_the_track(self):
+    run(lambda t: mover(t) if t < 3.0 else [], 6.0)
+    assert run.monitor.hist == {} and run.monitor.offs == {}
+
+  def test_garbage_never_raises(self):
+    rnd = random.Random(1)
+    vals = [0.0, 1.0, -1.0, 3.0, 20.0, 1e9, -1e9, float("nan"), float("inf"), -float("inf")]
+    m = RadarSideMonitor()
+    t = 0.0
+    for _ in range(40000):
+      t += rnd.choice([0.05, 0.05, 0.05, 0.0, -1.0, 5.0, 0.001])
+      pts = [(rnd.randrange(4), rnd.choice(vals) * rnd.random(), rnd.choice(vals) * rnd.random(), rnd.choice(vals),
+              rnd.choice(vals), rnd.random() < 0.8) for _ in range(rnd.randrange(5))]
+      path = rnd.choice([None, STRAIGHT, curve(0.01), ([], []), ([0.0], [0.0]), ([0.0, 0.0, 0.0], [1.0, 2.0, 3.0]),
+                         ([0.0, 10.0], [float("nan"), 1.0]), ([5.0, 1.0, 9.0], [0.0, 1.0, 2.0])])
+      side = m.update(t, rnd.choice(vals), pts, path, rnd.choice([None, 10.0, float("nan")]), rnd.randrange(-1, 4), rnd.random() < 0.1)
+      assert side in (NONE, LEFT, RIGHT)
+      assert (side == NONE) == (m.cand is None)
+      if m.cand is not None:
+        assert all(math.isfinite(v) for v in m.cand.values())
+
+  def test_helpers(self):
+    assert path_lateral(15.0, [0.0, 10.0, 20.0], [0.0, 1.0, 3.0]) == 2.0
+    assert path_lateral(-5.0, [0.0, 10.0], [1.0, 2.0]) == 1.0 and path_lateral(50.0, [0.0, 10.0], [1.0, 2.0]) == 2.0
+    assert path_lateral(5.0, [0.0], [0.0]) is None
+    h = [(i * DT, 2.6 - 0.8 * i * DT) for i in range(20)]
+    move, rate = sideways_move(h, h[-1][1], 0.35, 0.0)
+    assert abs(rate - 0.8) < 1e-6 and move >= 0.35
+    assert sideways_move([(t, -o) for t, o in h], -h[-1][1], 0.35, 0.0) == (move, rate)       # same from the right
+    assert sideways_move([(i * DT, 1.6 + 0.8 * i * DT) for i in range(20)], 3.0, 0.35, 0.0) is None   # moving away
+    assert sideways_move(h[:6], h[5][1], 0.35, 0.0) is None                                   # too little history
+    assert sideways_move(h, h[-1][1], 0.35, 5.0) is None                                      # no lag allowed
+
+
+class TestMonitorWithRadar:
+  def drive(self, radar_side, duration, v_ego=10.0, leads=None):
+    m = CutInMonitor()
+    out = []
+    for i in range(int(duration / DT)):
+      t = i * DT
+      m.update(t, v_ego, leads(t) if leads else [NO_LEAD] * 3, radar_side(t))
+      out.append((t, m.side, m.lead_idx, m.source, m.sound, m.low_speed))
+    return out
+
+  def test_radar_side_lights_the_frame_but_never_selects_a_lead(self):
+    out = self.drive(lambda t: LEFT if 2.0 <= t < 4.0 else NONE, 8.0)
+    on = [o for o in out if o[1] != NONE]
+    assert on and {o[1] for o in on} == {LEFT}
+    assert abs(on[0][0] - (2.0 + R_ON_TIME)) < 2 * DT and R_ON_TIME < ON_TIME   # radar candidates confirm faster than camera ones
+    assert all(o[2] is None for o in out)                    # lead_idx stays None: the early slowdown is never used
+    assert {o[3] for o in on} == {"r"} and all(o[4] for o in on)   # sound follows as usual
+
+  def test_too_short_is_ignored(self):
+    assert all(o[1] == NONE for o in self.drive(lambda t: RIGHT if 2.0 <= t < 2.0 + R_ON_TIME - DT else NONE, 6.0))
+
+  def test_standing_still(self):
+    assert all(o[1] == NONE for o in self.drive(lambda t: LEFT, 6.0, v_ego=0.2))
+
+  def test_long_radar_alert_is_cut_off(self):
+    out = self.drive(lambda t: LEFT if t >= 1.0 else NONE, 20.0)
+    on = [o[0] for o in out if o[1] != NONE]
+    assert on[-1] - on[0] <= MAX_TIME + 2 * DT
+
+  def test_camera_prediction_takes_over(self):
+    cam = [NO_LEAD, (0.8, 9.0, 3.0), (0.9, 9.0, 3.0)]        # the camera model predicts a car coming in from the right
+    out = self.drive(lambda t: LEFT if t >= 1.0 else NONE, 6.0, leads=lambda t: cam if t >= 3.0 else [NO_LEAD] * 3)
+    assert any(o[1] == LEFT and o[3] == "r" for o in out)
+    assert any(o[1] == RIGHT and o[2] is not None and o[3] == "v" for o in out)
+
+  def test_without_radar_argument_nothing_changes(self):
+    a, b = CutInMonitor(), CutInMonitor()
+    rnd = random.Random(3)
+    for i in range(4000):
+      leads = [(rnd.random(), rnd.uniform(0, 40), rnd.uniform(-4, 4)) for _ in range(3)]
+      v = rnd.uniform(0, 20)
+      assert a.update(i * DT, v, leads) == b.update(i * DT, v, leads, NONE)
+      assert (a.lead_idx, a.low_speed, a.sound) == (b.lead_idx, b.low_speed, b.sound)

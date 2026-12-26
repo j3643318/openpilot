@@ -752,6 +752,13 @@ struct RadarState @0x9a185389d6fdd05f {
   leadOne @3 :LeadData;
   leadTwo @4 :LeadData;
 
+  # cut-in detection: a car from the next lane is moving into our lane (red frame on the driving screen)
+  cutInLeft @14 :Bool;
+  cutInRight @15 :Bool;
+  cutInLowSpeed @16 :Bool;   # true while a cut-in is detected below the speed set for the early slowdown
+  cutInSound @17 :Bool;      # true while a cut-in is detected below the speed set for the sound
+  leadDepart @18 :Bool;      # the stopped car in front has driven off (chime), true for a moment
+
   struct LeadData {
     dRel @0 :Float32;
     yRel @1 :Float32;
