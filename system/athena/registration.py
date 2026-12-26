@@ -95,6 +95,11 @@ def register(show_spinner=False) -> str | None:
         break
       except Exception:
         cloudlog.exception("failed to authenticate")
+        if show_spinner:
+          # At boot only try once. Retrying here kept the boot waiting for about a minute on every
+          # start when there is no network. Nothing is saved, so the next boot simply tries again.
+          spinner.close()
+          return UNREGISTERED_DONGLE_ID
         backoff = min(backoff + 1, 15)
         time.sleep(backoff)
 

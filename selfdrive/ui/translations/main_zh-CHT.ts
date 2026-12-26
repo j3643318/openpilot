@@ -1377,6 +1377,74 @@ Data</source>
         <translation>安靜模式</translation>
     </message>
     <message>
+        <source>Lead Departure Alert</source>
+        <translation>前車起步提醒</translation>
+    </message>
+    <message>
+        <source>Play a chime when the lead car drives off while you are still stopped, for example at a red light. This only reminds the driver: it does not detect traffic lights and does not move the car. The chime also plays in Quiet Drive.</source>
+        <translation>停車時（例如停紅燈），前車開走而您還沒起步，會發出提示音提醒。此功能只提醒駕駛，不會辨識紅綠燈，也不會讓車輛自動前進。開啟安靜模式時仍會發出聲音。</translation>
+    </message>
+    <message>
+        <source>Cut-in Alert Frame</source>
+        <translation>切入提醒（紅框）</translation>
+    </message>
+    <message>
+        <source>Show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Works at any speed, except when nearly stopped. Display only: it does not change acceleration or braking. Takes effect on the next drive.</source>
+        <translation>隔壁車道的車要切進您前方時，螢幕左側或右側會亮起紅色 C 型框。任何車速都會提醒（幾乎停住時除外）。只有畫面提醒，不會影響油門和煞車。下次發動後生效。</translation>
+    </message>
+    <message>
+        <source>Cut-in Alert Sound</source>
+        <translation>切入提示音</translation>
+    </message>
+    <message>
+        <source>Below the speed set in Cut-in Sound Speed, play one soft tone when a cut-in is detected. Also plays in Quiet Drive. A change takes effect within a second.</source>
+        <translation>車速低於「切入提示音車速」時，偵測到切入會發出一聲柔和的提示音。開啟安靜模式時仍會發出聲音。一秒內生效。</translation>
+    </message>
+    <message>
+        <source>Cut-in Sound Speed</source>
+        <translation>切入提示音車速</translation>
+    </message>
+    <message>
+        <source>The cut-in sound plays only below this speed. Adjustable from 20 to 100 km/h in 5 km/h steps; one more step up is No limit, for any speed. A change takes effect within a second.</source>
+        <translation>切入提示音只在車速低於這個值時作用。可在 20 到 100 公里之間調整，每次 5 公里；再往上一格是「不限」，任何車速都會響。一秒內生效。</translation>
+    </message>
+    <message>
+        <source>No limit</source>
+        <translation>不限</translation>
+    </message>
+    <message>
+        <source>Cut-in Early Slowdown</source>
+        <translation>切入提早減速</translation>
+    </message>
+    <message>
+        <source>Below the speed set in Cut-in Slowdown Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. While this is on, a button on the driving screen pauses and resumes it; with this off, that button is not shown. A change takes effect within a second.</source>
+        <translation>車速低於「切入減速車速」時，隔壁車還沒完全進入車道前，就提早對它保持跟車距離。此功能會影響煞車：誤判時車輛會無故減速。建議先用紅框提醒確認判斷夠準，再開啟此功能。只有在 openpilot 控制車速時才會作用。開啟後，行車畫面會出現快速鍵，可以隨時暫停或恢復提早減速；關閉時，行車畫面不會有這個快速鍵。一秒內生效。</translation>
+    </message>
+    <message>
+        <source>Cut-in Slowdown Speed</source>
+        <translation>切入減速車速</translation>
+    </message>
+    <message>
+        <source>The cut-in early slowdown works only below this speed. Adjustable from 20 to 60 km/h in 5 km/h steps. A change takes effect within a second.</source>
+        <translation>切入提早減速只在車速低於這個值時作用。可在 20 到 60 公里之間調整，每次 5 公里。一秒內生效。</translation>
+    </message>
+    <message>
+        <source>Dim Button Brightness</source>
+        <translation>調暗鍵亮度</translation>
+    </message>
+    <message>
+        <source>Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness.</source>
+        <translation>按下行車畫面右下角的調暗鍵後，螢幕會降到這個亮度；再按一次恢復正常亮度。熄火後會記住按鍵的狀態，出現警告時會暫時恢復正常亮度。</translation>
+    </message>
+    <message>
+        <source>Enable Jetson Support</source>
+        <translation>啟用 Jetson 支援</translation>
+    </message>
+    <message>
+        <source>Enable this option if you intend to run on Nvidia Jetson. It turns off driver monitoring, the driver camera light and drive logging. Reboot required.</source>
+        <translation>如果您打算在 Nvidia Jetson 上執行，請開啟這個選項。開啟後會關閉駕駛監控、駕駛鏡頭的紅外線燈和行車記錄。重新開機後生效。</translation>
+    </message>
+    <message>
         <source>TOP will display alerts but only play the most important warning sounds. This feature can be toggled while the car is on.</source>
         <translation>Openpilot 將只會針對最重要的警示發出警告聲音。可以在汽車啟動時切換此功能。</translation>
     </message>

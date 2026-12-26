@@ -101,14 +101,19 @@ function launch {
 
   python ./force_car_recognition.py
 
-  cat /etc/resolv.conf
-  echo "nameserver 8.8.8.8" | sudo tee /etc/resolv.conf
-  echo "nameserver 8.8.4.4" | sudo tee -a /etc/resolv.conf
-  sudo systemctl restart network-manager
-  sudo apt update
-  sudo $(which pip3) install --upgrade pip
-  sudo $(which pip3) install flask
-  sudo $(which pip3) install kaitaistruct
+  # flask (the web page) and kaitaistruct (GPS) have to be installed once, which needs a network connection.
+  # These steps used to run on every boot. Now they only run while one of the two is still missing,
+  # so a boot without network no longer restarts the network and waits on apt and pip.
+  if ! python -c "import flask, kaitaistruct" > /dev/null 2>&1; then
+    cat /etc/resolv.conf
+    echo "nameserver 8.8.8.8" | sudo tee /etc/resolv.conf
+    echo "nameserver 8.8.4.4" | sudo tee -a /etc/resolv.conf
+    sudo systemctl restart network-manager
+    sudo apt update
+    sudo $(which pip3) install --upgrade pip
+    sudo $(which pip3) install flask
+    sudo $(which pip3) install kaitaistruct
+  fi
 
   # start manager
   cd system/manager

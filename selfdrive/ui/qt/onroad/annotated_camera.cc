@@ -21,6 +21,10 @@ AnnotatedCameraWidget::AnnotatedCameraWidget(VisionStreamType type, QWidget *par
 
   experimental_btn = new ExperimentalButton(this);
   main_layout->addWidget(experimental_btn, 0, Qt::AlignTop | Qt::AlignRight);
+
+  // quick buttons at the bottom of the driving screen: not in the layout, placed in updateState()
+  brightness_btn = new BrightnessButton(this);
+  cut_in_brake_btn = new CutInBrakeButton(this);
 }
 
 void AnnotatedCameraWidget::updateState(const UIState &s) {
@@ -30,6 +34,36 @@ void AnnotatedCameraWidget::updateState(const UIState &s) {
     dmon.updateState(s);
   }
   hud.updateState(s);
+
+  // quick dim button: bottom corner on the side away from the driver monitoring icon.
+  // Like the other bottom icons it is hidden while an alert bar is on screen. The automatic brake hold message
+  // is drawn as a panel on the left (see OnroadAlerts), which covers nothing down here, so the buttons stay.
+  SubMaster &sm = *(s.sm);
+  const bool right_hand_dm = sm["driverMonitoringState"].getDriverMonitoringState().getIsRHD();
+  bool alert_shown = false;
+  if (sm.rcv_frame("selfdriveState") > s.scene.started_frame) {
+    const auto ss = sm["selfdriveState"].getSelfdriveState();
+    const bool brake_hold = ss.getAlertSize() == cereal::SelfdriveState::AlertSize::SMALL &&
+                            QString::fromStdString(ss.getAlertType()).startsWith("automaticBrakehold");
+    alert_shown = ss.getAlertSize() != cereal::SelfdriveState::AlertSize::NONE && !brake_hold;
+  }
+  const int corner = UI_BORDER_SIZE + btn_size / 2;
+  int dim_x = right_hand_dm ? corner : width() - corner;
+  int dim_y = height() - corner;
+  if (!right_hand_dm && s.scene.driving_personalities_ui_wheel) {
+    // the following distance icon (HudRenderer::drawDrivingPersonalities) sits in that corner: stay left of it, on its line
+    dim_x -= btn_size + 50;
+    dim_y = height() - 111;
+  }
+  brightness_btn->move(dim_x - btn_size / 2, dim_y - btn_size / 2);
+  brightness_btn->setVisible(!alert_shown);
+  brightness_btn->updateState();
+
+  // quick switch for the cut-in early slowdown: beside the dim button, and only while that function is switched on in the settings
+  const int brake_x = dim_x + (right_hand_dm ? (btn_size + 30) : -(btn_size + 30));
+  cut_in_brake_btn->updateState(s);
+  cut_in_brake_btn->move(brake_x - btn_size / 2, dim_y - btn_size / 2);
+  cut_in_brake_btn->setVisible(!alert_shown && cut_in_brake_btn->available());
 }
 
 void AnnotatedCameraWidget::drawCenteredText(QPainter &p, int x, int y, const QString &text, QColor color) {

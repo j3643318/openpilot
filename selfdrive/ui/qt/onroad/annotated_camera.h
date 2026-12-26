@@ -23,6 +23,8 @@ private:
 
   QVBoxLayout *main_layout;
   ExperimentalButton *experimental_btn;
+  BrightnessButton *brightness_btn;
+  CutInBrakeButton *cut_in_brake_btn;
   DriverMonitorRenderer dmon;
   HudRenderer hud;
   ModelRenderer model;

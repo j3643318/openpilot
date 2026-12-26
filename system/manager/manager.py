@@ -124,6 +124,10 @@ def manager_thread() -> None:
     ignore.append("pandad")
   ignore += [x for x in os.getenv("BLOCK", "").split(",") if len(x) > 0]
 
+  # Jetson support: no driver camera and no drive logging on that hardware
+  if params.get_bool("dp_jetson"):
+    ignore += ["dmonitoringmodeld", "dmonitoringd", "logmessaged", "loggerd", "tombstoned", "uploader"]
+
   if not params.get_bool("fleetmanager"):
     ignore += ["fleetmanager"]
 

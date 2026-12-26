@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <string>
@@ -614,6 +615,70 @@ SettingsWindow::SettingsWindow(QWidget *parent) : QFrame(parent) {
   )");
 }
 
+// A settings row with a number and - / + buttons. The number is kept in a param as plain text.
+class StepParamControl : public AbstractControl {
+public:
+  StepParamControl(const QString &param, const QString &title, const QString &desc, const QString &icon,
+                   int min_value, int max_value, int step, int default_value, const QString &unit, const QString &top = "")
+      : AbstractControl(title, desc, icon), key(param.toStdString()), min_v(min_value), max_v(max_value), step_v(step),
+        unit_text(unit), top_text(top) {
+    const std::string stored = params.get(key);
+    value = stored.empty() ? default_value : atoi(stored.c_str());
+    value = std::clamp(min_v + ((value - min_v + step_v / 2) / step_v) * step_v, min_v, max_v);
+
+    const QString style = R"(
+      QPushButton {
+        border-radius: 50px;
+        font-size: 60px;
+        font-weight: 500;
+        color: #E4E4E4;
+        background-color: #393939;
+      }
+      QPushButton:pressed {
+        background-color: #4a4a4a;
+      }
+    )";
+    QPushButton *minus = new QPushButton("-", this);
+    QPushButton *plus = new QPushButton("+", this);
+    for (QPushButton *b : {minus, plus}) {
+      b->setFixedSize(150, 100);
+      b->setStyleSheet(style);
+    }
+    label = new QLabel(this);
+    label->setAlignment(Qt::AlignCenter);
+    label->setFixedWidth(260);
+    label->setStyleSheet("font-size: 45px; font-weight: 500; color: #E4E4E4;");
+
+    hlayout->addWidget(minus);
+    hlayout->addWidget(label);
+    hlayout->addWidget(plus);
+
+    QObject::connect(minus, &QPushButton::clicked, [this]() { change(-step_v); });
+    QObject::connect(plus, &QPushButton::clicked, [this]() { change(step_v); });
+    showValue();
+  }
+
+private:
+  void change(int delta) {
+    value = std::clamp(value + delta, min_v, max_v);
+    params.put(key, std::to_string(value));
+    showValue();
+  }
+
+  // the highest value shows as a word instead of a number when one was given ("No limit")
+  void showValue() {
+    label->setText((value == max_v && !top_text.isEmpty()) ? top_text : QString::number(value) + " " + unit_text);
+  }
+
+  std::string key;
+  Params params;
+  int min_v, max_v, step_v;
+  int value = 0;
+  QString unit_text;
+  QString top_text;
+  QLabel *label;
+};
+
 TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
   main_layout = new QStackedLayout(this);
   home = new QWidget(this);
@@ -666,13 +731,56 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
     }
   )");
 
-  QList<ParamControl*> toggles;
+  QList<AbstractControl*> toggles;
 
   toggles.append(new ParamControl("QuietDrive",
                                   tr("Quiet Drive"),
                                   tr("TOP will display alerts but only play the most important warning sounds. This feature can be toggled while the car is on."),
                                   "../assets/icons/mute.png",
                                   this));
+
+  toggles.append(new ParamControl("LeadDepartAlert",
+                                  tr("Lead Departure Alert"),
+                                  tr("Play a chime when the lead car drives off while you are still stopped, for example at a red light. This only reminds the driver: it does not detect traffic lights and does not move the car. The chime also plays in Quiet Drive."),
+                                  "../assets/icons/road.png",
+                                  this));
+
+  toggles.append(new ParamControl("CutInAlert",
+                                  tr("Cut-in Alert Frame"),
+                                  tr("Show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Works at any speed, except when nearly stopped. Display only: it does not change acceleration or braking. Takes effect on the next drive."),
+                                  "../assets/icons/road.png",
+                                  this));
+
+  toggles.append(new ParamControl("CutInSound",
+                                  tr("Cut-in Alert Sound"),
+                                  tr("Below the speed set in Cut-in Sound Speed, play one soft tone when a cut-in is detected. Also plays in Quiet Drive. A change takes effect within a second."),
+                                  "../assets/icons/road.png",
+                                  this));
+
+  toggles.append(new StepParamControl("CutInSoundMaxSpeed",
+                                      tr("Cut-in Sound Speed"),
+                                      tr("The cut-in sound plays only below this speed. Adjustable from 20 to 100 km/h in 5 km/h steps; one more step up is No limit, for any speed. A change takes effect within a second."),
+                                      "../assets/icons/road.png",
+                                      20, 105, 5, 60, "km/h", tr("No limit")));
+
+  ParamControl *cut_in_brake_toggle = new ParamControl("CutInBrake",
+                                  tr("Cut-in Early Slowdown"),
+                                  tr("Below the speed set in Cut-in Slowdown Speed, start keeping the following distance to a car that is cutting in before it has fully entered your lane. This changes braking: a wrong detection makes the car slow down for no reason. Use the alert frame first and turn this on only after the alerts have proven accurate. Works only while openpilot controls the speed. While this is on, a button on the driving screen pauses and resumes it; with this off, that button is not shown. A change takes effect within a second."),
+                                  "../assets/icons/road.png",
+                                  this);
+  // switching the early slowdown on in the settings also takes it out of the pause set with the button on the driving screen
+  QObject::connect(cut_in_brake_toggle, &ParamControl::toggleFlipped, [=](bool state) {
+    if (state) {
+      Params().putBool("CutInBrakeOn", true);
+    }
+  });
+  toggles.append(cut_in_brake_toggle);
+
+  toggles.append(new StepParamControl("CutInMaxSpeed",
+                                      tr("Cut-in Slowdown Speed"),
+                                      tr("The cut-in early slowdown works only below this speed. Adjustable from 20 to 60 km/h in 5 km/h steps. A change takes effect within a second."),
+                                      "../assets/icons/road.png",
+                                      20, 60, 5, 60, "km/h"));
 
   toggles.append(new ParamControl("OnroadScreenOff",
                                   tr("Driving Screen Off"),
@@ -801,7 +909,20 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
                                   "../assets/icons/acc_change.png",
                                   this));
 
-  for (ParamControl *toggle : toggles) {
+  toggles.append(new ParamControl("dp_jetson",
+                                  tr("Enable Jetson Support"),
+                                  tr("Enable this option if you intend to run on Nvidia Jetson. It turns off driver monitoring, the driver camera light and drive logging. Reboot required."),
+                                  "../assets/icons/road.png",
+                                  this));
+
+  toggle_layout->addWidget(horizontal_line());
+  toggle_layout->addWidget(new ButtonParamControl("ScreenDimLevel",
+                                                  tr("Dim Button Brightness"),
+                                                  tr("Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness."),
+                                                  "../assets/icons/metric.png",
+                                                  {"2%", "5%", "10%", "20%", "30%"}, 160));
+
+  for (AbstractControl *toggle : toggles) {
     if (main_layout->count() != 0) {
       toggle_layout->addWidget(horizontal_line());
     }

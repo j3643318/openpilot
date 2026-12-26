@@ -1,6 +1,8 @@
 #include "selfdrive/ui/qt/onroad/buttons.h"
 
 #include <QPainter>
+#include <QPainterPath>
+#include <QtMath>
 
 #include "selfdrive/ui/qt/util.h"
 
@@ -19,8 +21,6 @@ void drawIcon(QPainter &p, const QPoint &center, const QPixmap &img, const QBrus
 ExperimentalButton::ExperimentalButton(QWidget *parent) : experimental_mode(false), engageable(false), QPushButton(parent) {
   setFixedSize(btn_size, btn_size);
 
-  engage_img = loadPixmap("../assets/images/button_home.png", {img_size, img_size});
-  engage_img = engage_img.scaled(engage_img.width() * 1.4, engage_img.height() * 1.4, Qt::KeepAspectRatio);
   experimental_img = loadPixmap("../assets/icons/experimental.svg", {img_size, img_size});
   QObject::connect(this, &QPushButton::clicked, this, &ExperimentalButton::changeMode);
 }
@@ -44,7 +44,117 @@ void ExperimentalButton::updateState(const UIState &s) {
 }
 
 void ExperimentalButton::paintEvent(QPaintEvent *event) {
+  // No logo on the driving screen. Only the experimental mode icon is drawn, while that mode is on.
+  // The button itself still works as before: tapping the corner switches experimental mode.
+  if (!experimental_mode) return;
+
   QPainter p(this);
-  QPixmap img = experimental_mode ? experimental_img : engage_img;
-  drawIcon(p, QPoint(btn_size / 2, btn_size / 2), img, QColor(25, 120, 150, 0), (isDown() || !engageable) ? 0.6 : 1.0);
+  drawIcon(p, QPoint(btn_size / 2, btn_size / 2), experimental_img, QColor(25, 120, 150, 0), (isDown() || !engageable) ? 0.6 : 1.0);
+}
+
+// BrightnessButton
+BrightnessButton::BrightnessButton(QWidget *parent) : QPushButton(parent) {
+  setFixedSize(btn_size, btn_size);
+  setVisible(false);  // shown and placed by the driving screen
+  QObject::connect(this, &QPushButton::clicked, [this]() {
+    device()->setDim(!device()->dimOn());
+    updateState();
+  });
+}
+
+void BrightnessButton::updateState() {
+  const bool d = device()->dimOn();
+  if (d != dim) {
+    dim = d;
+    update();
+  }
+}
+
+void BrightnessButton::paintEvent(QPaintEvent *event) {
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  const QPointF c(btn_size / 2.0, btn_size / 2.0);
+  p.setPen(Qt::NoPen);
+  p.setBrush(QColor(0, 0, 0, 166));
+  p.drawEllipse(c, btn_size / 2.0, btn_size / 2.0);
+  p.setOpacity(isDown() ? 0.6 : 1.0);
+
+  if (dim) {
+    // crescent moon: the screen is dimmed
+    QPainterPath moon, cut;
+    moon.addEllipse(c + QPointF(-4, 2), 46, 46);
+    cut.addEllipse(c + QPointF(20, -16), 40, 40);
+    p.setBrush(QColor(255, 214, 102));
+    p.drawPath(moon.subtracted(cut));
+  } else {
+    // sun: normal brightness
+    p.setBrush(Qt::white);
+    p.drawEllipse(c, 24, 24);
+    p.setPen(QPen(Qt::white, 10, Qt::SolidLine, Qt::RoundCap));
+    for (int i = 0; i < 8; i++) {
+      const qreal a = i * M_PI / 4;
+      p.drawLine(c + QPointF(40 * qCos(a), 40 * qSin(a)), c + QPointF(56 * qCos(a), 56 * qSin(a)));
+    }
+  }
+}
+
+// CutInBrakeButton
+CutInBrakeButton::CutInBrakeButton(QWidget *parent) : QPushButton(parent) {
+  setFixedSize(btn_size, btn_size);
+  setVisible(false);  // shown and placed by the driving screen
+  enabled_in_settings = params.getBool("CutInBrake");
+  on = params.getBool("CutInBrakeOn");
+  QObject::connect(this, &QPushButton::clicked, [this]() {
+    on = !on;
+    params.putBool("CutInBrakeOn", on);
+    update();
+  });
+}
+
+void CutInBrakeButton::updateState(const UIState &s) {
+  // follow the settings: once a second
+  if (s.sm->frame % UI_FREQ == 0) {
+    const bool e = params.getBool("CutInBrake");
+    if (e && !enabled_in_settings) {
+      // just switched on in the settings: start working, do not stay paused from an earlier drive
+      params.putBool("CutInBrakeOn", true);
+    }
+    enabled_in_settings = e;
+    const bool v = params.getBool("CutInBrakeOn");
+    if (v != on) {
+      on = v;
+      update();
+    }
+  }
+}
+
+void CutInBrakeButton::paintEvent(QPaintEvent *event) {
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  const QPointF c(btn_size / 2.0, btn_size / 2.0);
+  p.setPen(Qt::NoPen);
+  p.setBrush(on ? QColor(23, 134, 68, 235) : QColor(0, 0, 0, 166));
+  p.drawEllipse(c, btn_size / 2.0, btn_size / 2.0);
+  p.setOpacity(isDown() ? 0.6 : (on ? 1.0 : 0.6));
+
+  // picture: our lane, and a car coming in over the left lane line
+  p.setPen(QPen(QColor(255, 255, 255, 150), 5, Qt::SolidLine, Qt::RoundCap));
+  p.drawLine(c + QPointF(-28, -66), c + QPointF(-28, 10));
+  p.drawLine(c + QPointF(36, -66), c + QPointF(36, 10));
+  p.save();
+  p.translate(c + QPointF(-22, -22));
+  p.rotate(28);
+  p.setPen(Qt::NoPen);
+  p.setBrush(Qt::white);
+  p.drawRoundedRect(QRectF(-14, -22, 28, 44), 8, 8);
+  p.restore();
+  // arrow showing where it is heading
+  p.setPen(QPen(Qt::white, 6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  p.drawLine(c + QPointF(-6, -50), c + QPointF(14, -62));
+  p.drawLine(c + QPointF(14, -62), c + QPointF(2, -66));
+  p.drawLine(c + QPointF(14, -62), c + QPointF(10, -50));
+
+  p.setPen(Qt::white);
+  p.setFont(InterFont(30, QFont::DemiBold));
+  p.drawText(QRectF(0, c.y() + 18, btn_size, 44), Qt::AlignCenter, QString::fromUtf8("切入減速"));
 }
