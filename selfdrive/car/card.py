@@ -60,6 +60,30 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
   return can_recv, can_send
 
 
+def toyota_auto_brakehold_wanted(switch_on: bool, CP) -> bool:
+  """Whether the automatic brake hold (AleSato) is to run on this car: switched on, a TSS2 Toyota with camera ACC, no SecOC."""
+  return bool(switch_on and CP.carFingerprint in (TSS2_CAR - RADAR_ACC_CAR) and not (CP.flags & ToyotaFlags.SECOC.value))
+
+
+def give_brakehold_car_params(CI, CP) -> None:
+  """
+  The brake hold code in opendbc/car/toyota (carstate.py and carcontroller.py) only runs when the car carries the hybrid flag.
+  That flag is set when the hybrid control computer answers the firmware query, which it does not do on every hybrid
+  (a Prius PHV for one), and on such a car the brake hold never ran while its message was still being blocked.
+  Here the car state and car controller objects get their own copy of the car parameters with the hybrid flag set.
+  In those two files the flag is used for the brake hold only. Everything else, including the car parameters that the
+  rest of openpilot reads for its longitudinal tuning, keeps the flags exactly as detected.
+  Call this after the last change to CP.
+  """
+  if CP.flags & ToyotaFlags.HYBRID.value:
+    return
+  cp_brakehold = CP.copy()
+  cp_brakehold.flags |= ToyotaFlags.HYBRID.value
+  CI.CS.CP = cp_brakehold
+  if CI.CC is not None:
+    CI.CC.CP = cp_brakehold
+
+
 class Car:
   CI: CarInterfaceBase
   RI: RadarInterfaceBase
@@ -155,13 +179,10 @@ class Car:
     if top_params & structs.TopFlags.LateralALKA:
       self.CP.alternativeExperience |= ALTERNATIVE_EXPERIENCE.ALKA
 
-    # ALLOW_AEB makes the panda stop passing the camera's PRE_COLLISION_2 message on while the car is stopped, so that the
-    # automatic brake hold can send its own. It must only be set when the car code really sends that replacement:
-    # the condition below is the one used in opendbc/car/toyota/carstate.py and carcontroller.py.
-    # It used to read "not hybrid" here while the car code requires a hybrid. On a car without the hybrid flag that left the
-    # message blocked with nothing sent in its place whenever the car stood still, which the car reports as a fault.
-    auto_brakehold = self.params.get_bool("AleSato_AutomaticBrakeHold") and self.CP.carFingerprint in (TSS2_CAR - RADAR_ACC_CAR) and \
-                     bool(self.CP.flags & ToyotaFlags.HYBRID.value) and not (self.CP.flags & ToyotaFlags.SECOC.value)
+    # Automatic brake hold. ALLOW_AEB makes the panda stop passing the camera's PRE_COLLISION_2 message on while the car is
+    # stopped, so that the car code can send its own. It must only be set when the car code really sends that replacement,
+    # otherwise the car gets no such message at all while standing still and reports a pre-collision system fault.
+    auto_brakehold = toyota_auto_brakehold_wanted(self.params.get_bool("AleSato_AutomaticBrakeHold"), self.CP)
     if auto_brakehold:
       self.CP.alternativeExperience |= ALTERNATIVE_EXPERIENCE.ALLOW_AEB
 
@@ -193,6 +214,9 @@ class Car:
             self.CI.CC.secoc_key = saved_secoc_key
         else:
           cloudlog.warning("Saved SecOC key is invalid")
+
+    if auto_brakehold:
+      give_brakehold_car_params(self.CI, self.CP)
 
     # Write previous route's CarParams
     prev_cp = self.params.get("CarParamsPersistent")
