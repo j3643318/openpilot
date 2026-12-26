@@ -1377,6 +1377,14 @@ Data</source>
         <translation>安靜模式</translation>
     </message>
     <message>
+        <source>Smooth Stops</source>
+        <translation>平滑煞停</translation>
+    </message>
+    <message>
+        <source>Eases off the brake in the final moments of a stop for a gentle landing. Planned braking is never softened. Requires openpilot longitudinal control.</source>
+        <translation>停車前的最後一刻會逐漸放鬆煞車，讓車子平穩停下。系統規劃的煞車力道不會因此減弱。需搭配 openpilot 縱向控制。</translation>
+    </message>
+    <message>
         <source>Lead Departure Alert</source>
         <translation>前車起步提醒</translation>
     </message>
