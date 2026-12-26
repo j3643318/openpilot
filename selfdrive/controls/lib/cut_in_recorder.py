@@ -34,6 +34,10 @@ MISS_JUMP = 3.0            # [m] 原本沒有前車: 新前車和原本鏡頭看
 MISS_LEAD_JUMP = 8.0       # [m] 原本就有前車: 距離一下子近了這麼多，才算中間插進一台車 (實車記錄裡 4~5 公尺的跳動多半是同一台車)
 SIDE_OFF = 1.5             # [m] 雷達目標離中心至少這麼遠，算「在旁邊」
 SIDE_IN = 1.0              # [m] 離中心不到這麼遠而且是前車，算「進來了」
+SIDE_MIN_V = 1.5           # [m/s] 對方自己要在往前走才算 (停著的車、護欄不算)
+SIDE_DEDUP_T = 2.0         # [s] 這麼短的時間內、
+SIDE_DEDUP_D = 3.0         # [m] 距離差這麼少的第二筆視為同一台車 (雷達常在同一台車上追兩個點)，不重複記
+FINE_LEN = 30              # 事件裡附上對方最近這麼多筆 (每筆 0.05 秒) 的左右位置，用來看雷達讀數實際有多抖
 SIDE_WINDOW = 5.0          # [s] 這麼短的時間內從旁邊變成前車，才算切入
 LEAD_WAIT = 3.0            # [s] 雷達版提醒結束後，再等這麼久看對方有沒有成為前車
 STATUS_DT = 20.0           # [s] 每隔多久更新一次狀態檔
@@ -103,6 +107,7 @@ class CutInRecorder:
     self.last_hist_t = -1e9
     self.side_seen: dict[int, tuple[float, float]] = {}
     self.last_side_id = -1
+    self.last_side = (-1e9, 0.0)
     self.last_blinker_t = -1e9
     self.status_t: float | None = None
     self.stat = {"frames": 0, "n_max": 0, "path": 0, "alerts": 0, "radar_alerts": 0}
@@ -147,7 +152,8 @@ class CutInRecorder:
     """
     每一筆資料呼叫一次。任何錯誤都只會讓記錄停掉，不會影響雷達程序。
     radar: {"pts": [(編號, 前方距離, 離行進路線中心的左右距離(左為正), 對方速度)], "cand": 雷達版判斷為切入的目標或 None,
-            "n": 雷達目標總數, "path": 有沒有模型路線, "ok": 雷達版是否正常, "blinker": 自己有沒有打方向燈}
+            "n": 雷達目標總數, "path": 有沒有模型路線, "ok": 雷達版是否正常, "blinker": 自己有沒有打方向燈,
+            "hist": 雷達版替每個目標留的位置記錄 {編號: [(時間, 左右距離)]}}
     """
     if not self.ok:
       return
@@ -155,6 +161,12 @@ class CutInRecorder:
       self._update(t, v_ego, leads, monitor, lead_one, substituted, cfg, radar or {})
     except Exception:
       self.ok = False
+
+  @staticmethod
+  def _fine(radar: dict, tid: int, t: float) -> list:
+    """這個雷達目標最近 FINE_LEN 筆的 [幾秒前, 離中心的左右距離]"""
+    h = (radar.get("hist") or {}).get(tid)
+    return [[round(ht - t, 2), round(float(ho), 2)] for ht, ho in list(h)[-FINE_LEN:]] if h else []
 
   def _history(self, t: float) -> list:
     return [[round(h[0] - t, 2)] + h[1:] for h in self.buf]
@@ -230,7 +242,8 @@ class CutInRecorder:
         if radar_src:
           st["radar_alerts"] += 1
           rc = rcand or {"id": -1, "d": 0.0, "off": 0.0, "lv": 0.0}
-          self.ev["r"] = {"id": int(rc["id"]), "d": r1(rc["d"]), "off": r2(rc["off"]), "lv": r2(rc["lv"])}
+          self.ev["r"] = {"id": int(rc["id"]), "d": r1(rc["d"]), "off": r2(rc["off"]), "lv": r2(rc["lv"]), "mv": r2(rc.get("mv", 0.0))}
+          self.ev["fine"] = self._fine(radar, int(rc["id"]), t)
           self.ev["idx"] = 0
           self.ev["x"], self.ev["y"] = r1(rc["d"]), r2(-rc["off"])   # y: 右為正，和鏡頭的寫法一致
           self.last_xy = (rc["d"] + RADAR_TO_CAMERA, -rc["off"])
@@ -285,17 +298,22 @@ class CutInRecorder:
     seen = self.side_seen
     present = set()
     far = max_dist(v_ego) * 1.5
-    for tid, d, off, _ in pts:
+    for tid, d, off, v_lead in pts:
       present.add(tid)
       if abs(off) >= SIDE_OFF and d < far:
-        seen[tid] = (t, off)
+        if v_lead >= SIDE_MIN_V:
+          seen[tid] = (t, off)
+        else:
+          seen.pop(tid, None)
       elif tid == lead_id and tid != self.last_side_id and tid in seen and abs(off) < SIDE_IN and v_ego > 1.0:
         t_side, off_side = seen[tid]
-        if t - t_side <= SIDE_WINDOW:
+        same_car = t - self.last_side[0] <= SIDE_DEDUP_T and abs(d - self.last_side[1]) <= SIDE_DEDUP_D
+        if t - t_side <= SIDE_WINDOW and v_lead >= SIDE_MIN_V and not same_car:
           self.last_side_id = tid
-          ev2 = {"type": "side_lead", "side": "L" if off_side > 0 else "R", "kph": kph, "id": int(tid), "d": r1(d),
+          self.last_side = (t, d)
+          ev2 = {"type": "side_lead", "side": "L" if off_side > 0 else "R", "kph": kph, "id": int(tid), "d": r1(d), "v": r1(v_lead),
                  "from": r2(off_side), "dt": r2(t - t_side), "alerted": bool(alerted),
-                 "blinker": bool(t - self.last_blinker_t <= SIDE_WINDOW + 2.0), "cfg": cfg}
+                 "blinker": bool(t - self.last_blinker_t <= SIDE_WINDOW + 2.0), "cfg": cfg, "fine": self._fine(radar, tid, t)}
           if not alerted:
             ev2["hist"] = self._history(t)
           self._emit(ev2)

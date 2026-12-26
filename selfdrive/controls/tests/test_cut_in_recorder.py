@@ -43,7 +43,7 @@ def run_radar(path, speed=0.8, duration=14.0, v_ego=10.0, becomes_lead=True, bli
     leads = [(0.9, 18.0 + 1.52, -off)] * 3 if is_lead else [NO_LEAD] * 3
     side = radar.update(t, v_ego, pts, STRAIGHT, lead.dRel if lead.status else None, 7 if is_lead else -1, blinker)
     m.update(t, v_ego, leads, side)
-    info = {"n": len(pts), "ok": True, "path": True, "blinker": blinker, "cand": radar.cand,
+    info = {"n": len(pts), "ok": True, "path": True, "blinker": blinker, "cand": radar.cand, "hist": radar.hist,
             "pts": [(tid, d, radar.offs[tid], vl) for tid, d, _, _, vl, _ in pts]}
     r.update(t, v_ego, leads, m, lead, False, CFG, info)
   return read_events(path)
@@ -131,7 +131,10 @@ class TestCutInRecorder:
     assert len(cut) == 1
     e = cut[0]
     assert e["src"] == "r" and e["side"] == "L" and e["idx"] == 0 and e["sub"] is False
-    assert e["r"]["id"] == 7 and e["r"]["d"] == 18.0 and 1.5 < e["r"]["off"] < 2.7 and e["r"]["lv"] > 0.4
+    assert e["r"]["id"] == 7 and e["r"]["d"] == 18.0 and 2.0 < e["r"]["off"] < 3.0 and e["r"]["lv"] > 0.4 and e["r"]["mv"] >= 0.35
+    # the target's own sideways readings at full rate (every 0.05 s) for the last moments before the alert
+    f = e["fine"]
+    assert len(f) >= 20 and f[-1][0] == 0 and abs(f[-1][0] - f[-2][0] - 0.05) < 1e-6 and f[0][1] > f[-1][1] == e["r"]["off"]
     assert e["y"] == -e["r"]["off"] and e["became_lead"] is True
     # the seconds before the alert: time, speed, the three camera predictions, the radar targets, the picked target
     h = e["hist"]
@@ -141,6 +144,7 @@ class TestCutInRecorder:
     # the same car is also listed as a real cut-in seen by the radar, with the alert given
     real = [e for e in ev if e["type"] == "side_lead"]
     assert len(real) == 1 and real[0]["id"] == 7 and real[0]["side"] == "L" and real[0]["alerted"] is True and "hist" not in real[0]
+    assert real[0]["v"] == 10.0 and len(real[0]["fine"]) >= 20
     assert len(ev) == 2
 
   def test_radar_alert_for_a_car_that_goes_back(self, tmp_path):
@@ -186,3 +190,25 @@ class TestCutInRecorder:
         break
       time.sleep(0.05)
     assert sorted(e["type"] for e in read_events(path)) == ["cut_in", "side_lead"] and rec.read_status(path)["radar_max"] == 2
+
+  def test_stopped_cars_and_second_points_are_not_listed_as_cut_ins(self, tmp_path):
+    # seen in a real drive: rolling up to a queue, the radar's sideways reading of the stopped car ahead jumps around,
+    # and the radar tracks two points on one car
+    def drive(path, v_lead, second):
+      radar, m = RadarSideMonitor(), CutInMonitor()
+      r = CutInRecorder(path, threaded=False)
+      for i in range(int(12.0 / DT)):
+        t = i * DT
+        off = 2.0 if t < 3.0 else 0.3
+        pts = [(7, 18.0, off, v_lead - 10.0, v_lead, True)] + ([(9, 18.6, off + 0.2, v_lead - 10.0, v_lead, True)] if second else [])
+        lead = RadarLead(7 if t < 4.5 or not second else 9, 18.0)   # a second later the lead is matched to the other point
+        lead.status = t >= 3.5
+        leads = [(0.9, 19.5, -0.3)] * 3
+        side = radar.update(t, 10.0, pts, STRAIGHT, None, -1, False)
+        m.update(t, 10.0, leads, side)
+        r.update(t, 10.0, leads, m, lead, False, CFG, {"n": len(pts), "ok": True, "path": True, "blinker": False, "cand": radar.cand,
+                                                       "hist": radar.hist, "pts": [(q[0], q[1], radar.offs[q[0]], q[4]) for q in pts]})
+      return [e for e in read_events(path) if e["type"] == "side_lead"]
+    assert drive(str(tmp_path / "a.jsonl"), 0.0, False) == []            # stopped car: nothing
+    assert len(drive(str(tmp_path / "b.jsonl"), 10.0, False)) == 1       # moving car: listed
+    assert len(drive(str(tmp_path / "c.jsonl"), 10.0, True)) == 1        # two points on it: listed once

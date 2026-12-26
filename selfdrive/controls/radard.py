@@ -315,7 +315,7 @@ class RadarD:
               lead_one.dRel if lead_one.status else None,
               lead_one.radarTrackId if lead_one.status and lead_one.radar else -1, blinker)
             offs = self.cut_in_radar.offs
-            radar_info.update(path=path is not None, blinker=blinker, cand=self.cut_in_radar.cand,
+            radar_info.update(path=path is not None, blinker=blinker, cand=self.cut_in_radar.cand, hist=self.cut_in_radar.hist,
                               pts=[(tid, tr.dRel, offs[tid], tr.vLead) for tid, tr in self.tracks.items() if tid in offs])
           except Exception:
             cloudlog.exception("cut-in radar check failed, switched off")

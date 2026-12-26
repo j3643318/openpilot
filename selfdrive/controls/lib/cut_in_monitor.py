@@ -30,12 +30,19 @@ ON_TIME = 0.25             # [s] 連續符合這麼久才成立
 HOLD_TIME = 0.8            # [s] 條件消失後，提醒再維持這麼久，避免閃爍
 MAX_TIME = 6.0             # [s] 同一次提醒最長持續時間
 
-# ***** 雷達版可以微調的數值 (第一版是照道理訂的，要靠實車記錄再調) *****
+# ***** 雷達版可以微調的數值 *****
+# 第一版要等 1 秒才亮框，實車記錄顯示亮的時候對方離中心只剩 1.7~2.3 公尺。這一版改成「一有明顯的橫向移動就算」:
+# 比較對方現在的位置和 0.25~1.5 秒前的位置，往中間移動夠多、夠快就成立。
+R_ON_TIME = 0.1            # [s] 雷達版連續符合這麼久就成立 (鏡頭版是 ON_TIME)
 R_OFF_MIN = 0.8            # [m] 對方離我的行進路線中心至少這麼遠，才算「還在旁邊」
-R_OFF_MAX = 2.6            # [m] 離中心超過這個距離的先不看 (還在隔壁車道正中間)
-R_LAT_V = 0.4              # [m/s] 往中間靠的速度至少這麼多 (調低 = 更早提醒，但誤報變多)
-R_PRED_T = 1.5             # [s] 照目前的速度，這麼久之後
+R_OFF_MAX = 3.0            # [m] 離中心超過這個距離的先不看
+R_MOVE = 0.35              # [m] 往中間至少移動這麼多才算 (調低 = 更早提醒，但誤報變多)
+R_MOVE_DIST = 15.0         # [m] 超過這個距離，上面的門檻按距離等比例放大 (實測雷達的左右讀數越遠越抖)
+R_FAST_MOVE = 1.25         # 只觀察不到半秒就要成立的話，移動量要是 R_MOVE 的這麼多倍
+R_LAT_V = 0.35             # [m/s] 而且平均每秒至少靠近這麼多
+R_PRED_T = 2.0             # [s] 照目前的速度，這麼久之後
 R_PRED_OFF = 1.5           # [m] 會靠到離中心這麼近，才提醒
+R_FAR_DIST = 25.0          # [m] 超過這個距離，至少要觀察半秒以上
 R_MIN_V_LEAD = 1.5         # [m/s] 對方自己往前的速度至少這麼多 (排除護欄、路邊停的車、對向車)
 R_AWAY_V = 2.5             # [m/s] 對方比我快這麼多、
 R_AWAY_DIST = 12.0         # [m] 而且在這個距離以外: 正在拉開，不提醒
@@ -47,13 +54,17 @@ MIN_DIST = 0.5             # [m] 比這個還近的不看
 SAME_CAR_DX = 2.5          # [m] 前後差距小於這個值，
 SAME_CAR_DY = 1.0          # [m] 而且左右差距小於這個值，視為同一台車
 R_MIN_DIST = 2.0           # [m] 雷達版: 比這個還近的不看
-R_WINDOW = 1.0             # [s] 雷達版: 用最近這段時間的位置算橫向速度 (太短的話，雷達左右位置的雜訊就會被當成移動)
-R_MIN_PTS = 14             # 這段時間內至少要有這麼多筆
-R_MIN_SPAN = 0.75          # [s] 而且前後至少隔這麼久
-R_MAX_RESID = 0.3          # [m] 位置跳動超過這個程度就不採信
-R_MAX_LAT_V = 4.0          # [m/s] 橫向速度超過這個值視為雷達追錯目標
+R_LAGS = (0.25, 0.35, 0.5, 0.75, 1.0, 1.5)   # [s] 雷達版: 和多久以前的位置比
+R_AVG_N = 4                # 現在和當時的位置各取這麼多筆平均 (一筆 0.05 秒)
+R_AVG_SPAN = 0.3           # [s] 這幾筆前後不能隔超過這麼久
+R_WINDOW = 1.8             # [s] 每個目標保留這麼久的位置
+R_MAX_LAT_V = 3.0          # [m/s] 橫向速度超過這個值視為雷達追錯目標
 R_TRACK_GAP = 0.3          # [s] 同一個目標中斷超過這麼久，
-R_JUMP = 1.5               # [m] 或位置一下子跳這麼多，就重新累積
+R_JUMP = 0.5               # [m] 或位置一筆之內跳這麼多，就重新累積
+R_HANDOVER_T = 0.25        # [s] 雷達常常替同一台車換編號: 舊編號消失這麼久之內，
+R_HANDOVER_D = 1.5         # [m] 在前後差這麼多、
+R_HANDOVER_OFF = 0.5       # [m] 左右差這麼多、
+R_HANDOVER_V = 1.5         # [m/s] 速度差這麼多以內出現的新編號，視為同一台車，沿用先前的位置記錄
 DATA_GAP = 1.0             # [s] 資料中斷超過這麼久就重新開始
 
 RADAR_TO_CAMERA = 1.52     # [m] 與 radard 相同: 鏡頭到雷達 (車頭) 的距離
@@ -147,7 +158,7 @@ class CutInMonitor:
       if side != self.pending_side:
         self.pending_side = side
         self.pending_t = t
-      confirmed = t - self.pending_t >= ON_TIME
+      confirmed = t - self.pending_t >= (ON_TIME if idx is not None else R_ON_TIME)
       if confirmed and not self.blocked:
         if self.side == NONE:
           self.on_t = t
@@ -187,19 +198,43 @@ def path_lateral(x: float, xs, ys) -> float | None:
   return y if math.isfinite(y) else None
 
 
-def fit_line(h) -> tuple[float, float] | None:
-  """h: [(t, 位置)]。回傳 (每秒移動多少, 跳動程度)。資料太少就回傳 None"""
+def sideways_move(h, off_now: float, min_move: float, min_lag: float) -> tuple[float, float] | None:
+  """
+  h: 這個目標最近的位置 [(時間, 離中心的左右距離)]，新的在後面。
+  比較「最近幾筆的平均」和「R_LAGS 秒前那幾筆的平均」，回傳往中間移動得最快、而且移動量夠多的那一組 (移動量, 每秒速度)。
+  都不成立就回傳 None。
+  """
   n = len(h)
-  if n < R_MIN_PTS or h[-1][0] - h[0][0] < R_MIN_SPAN:
+  if n < 2 * R_AVG_N:
     return None
-  mt = sum(p[0] for p in h) / n
-  mo = sum(p[1] for p in h) / n
-  stt = sum((p[0] - mt) ** 2 for p in h)
-  if stt <= 0:
+  pts = list(h)
+  recent = pts[n - R_AVG_N:]
+  if recent[-1][0] - recent[0][0] > R_AVG_SPAN:
     return None
-  slope = sum((p[0] - mt) * (p[1] - mo) for p in h) / stt
-  resid = math.sqrt(sum((p[1] - mo - slope * (p[0] - mt)) ** 2 for p in h) / n)
-  return slope, resid
+  t_now = sum(q[0] for q in recent) / R_AVG_N
+  o_now = sum(q[1] for q in recent) / R_AVG_N
+  sign = 1.0 if off_now > 0 else -1.0
+  best = None
+  k = n - R_AVG_N   # 往回找: pts[:k] 是比「現在」更早的
+  for lag in R_LAGS:
+    if lag < min_lag:
+      continue
+    while k > 0 and pts[k - 1][0] > recent[-1][0] - lag:
+      k -= 1
+    if k < R_AVG_N:
+      break
+    old = pts[k - R_AVG_N:k]
+    if old[-1][0] - old[0][0] > R_AVG_SPAN:
+      continue
+    dt = t_now - sum(q[0] for q in old) / R_AVG_N
+    if dt <= 0:
+      continue
+    move = sign * (sum(q[1] for q in old) / R_AVG_N - o_now)
+    rate = move / dt
+    need = min_move * (R_FAST_MOVE if lag < 0.5 else 1.0)
+    if move >= need and R_LAT_V <= rate <= R_MAX_LAT_V and (best is None or rate > best[1]):
+      best = (move, rate)
+  return best
 
 
 class RadarSideMonitor:
@@ -209,8 +244,26 @@ class RadarSideMonitor:
     self.hist: dict[int, deque] = {}
     self.offs: dict[int, float] = {}    # 每個雷達目標這一筆的左右距離 (記錄用)
     self.cand: dict | None = None       # 這一筆判斷為切入的目標 (記錄用)
+    self.last: dict[int, tuple[float, float, float, float]] = {}   # 每個目標最後一筆 (時間, 前方距離, 左右距離, 速度)
     self.last_t: float | None = None
     self.blinker_t = -1e9
+
+  def _adopt(self, t: float, d: float, off: float, v_lead: float, present: set, taken: set) -> deque | None:
+    """
+    新編號出現時，找剛消失 (這一筆已經不在)、位置和速度都對得上的舊編號，沿用它的位置記錄。
+    雷達換編號時量到的可能是車身上的另一個點，所以把舊記錄整個平移到新的位置，不把這個落差當成移動。
+    """
+    best = None
+    for old_id, (lt, ld, lo, lv) in self.last.items():
+      if old_id in present or old_id in taken or old_id not in self.hist or not (0 < t - lt <= R_HANDOVER_T):
+        continue
+      if abs(d - ld) <= R_HANDOVER_D and abs(off - lo) <= R_HANDOVER_OFF and abs(v_lead - lv) <= R_HANDOVER_V:
+        if best is None or abs(off - lo) < best[0]:
+          best = (abs(off - lo), old_id, off - lo)
+    if best is None:
+      return None
+    taken.add(best[1])
+    return deque((ht, ho + best[2]) for ht, ho in self.hist[best[1]])
 
   def update(self, t: float, v_ego: float, pts, path, lead_d: float | None, lead_id: int, blinker: bool) -> int:
     """
@@ -220,6 +273,7 @@ class RadarSideMonitor:
     """
     if self.last_t is not None and not (0 <= t - self.last_t <= DATA_GAP):
       self.hist.clear()
+      self.last.clear()
     self.last_t = t
     if blinker:
       self.blinker_t = t
@@ -228,19 +282,28 @@ class RadarSideMonitor:
 
     self.cand = None
     offs: dict[int, float] = {}
+    seen: dict[int, tuple[float, float, float, float]] = {}
+    taken: set = set()
+    present = {q[0] for q in pts}
     best = None
     if path is not None:
       xs, ys = path
       for tid, d, y, v_rel, v_lead, measured in pts:
-        if not (math.isfinite(d) and math.isfinite(y)):
+        if not (math.isfinite(d) and math.isfinite(y) and math.isfinite(v_lead)):
           continue
         py = path_lateral(d + RADAR_TO_CAMERA, xs, ys)
         if py is None:
           continue
         off = y + py
         offs[tid] = off
+        seen[tid] = (t, d, off, v_lead)
         h = self.hist.get(tid)
-        if h is None or t - h[-1][0] > R_TRACK_GAP or abs(off - h[-1][1]) > R_JUMP:
+        if h is None:
+          h = self._adopt(t, d, off, v_lead, present, taken)
+          if h is None:
+            h = deque()
+          self.hist[tid] = h
+        elif t - h[-1][0] > R_TRACK_GAP or abs(off - h[-1][1]) > R_JUMP:
           h = self.hist[tid] = deque()
         h.append((t, off))
         while t - h[0][0] > R_WINDOW:
@@ -256,23 +319,24 @@ class RadarSideMonitor:
           continue   # 就是目前的前車，或是切進前車更前面的車
         if not (R_OFF_MIN <= abs(off) <= R_OFF_MAX):
           continue
-        fit = fit_line(h)
-        if fit is None:
+        mv = sideways_move(h, off, R_MOVE * max(1.0, d / R_MOVE_DIST), 0.5 if d > R_FAR_DIST else 0.0)
+        if mv is None:
           continue
-        slope, resid = fit
-        toward = -slope if off > 0 else slope
-        if not (R_LAT_V <= toward <= R_MAX_LAT_V) or resid > R_MAX_RESID:
-          continue
-        if abs(off) - toward * R_PRED_T > R_PRED_OFF:
+        move, rate = mv
+        if abs(off) - rate * R_PRED_T > R_PRED_OFF:
           continue
         if best is None or d < best[1]:
-          best = (tid, d, off, toward)
+          best = (tid, d, off, rate, move)
 
     for tid in list(self.hist):
-      if tid not in offs:
-        del self.hist[tid]
+      if tid not in offs and (tid not in self.last or t - self.last[tid][0] > R_HANDOVER_T):
+        del self.hist[tid]   # 剛消失的先留一下，等新編號來接
+    for tid in list(self.last):
+      if tid not in seen and t - self.last[tid][0] > R_HANDOVER_T:
+        del self.last[tid]
+    self.last.update(seen)
     self.offs = offs
     if best is None:
       return NONE
-    self.cand = {"id": int(best[0]), "d": float(best[1]), "off": float(best[2]), "lv": float(best[3])}
+    self.cand = {"id": int(best[0]), "d": float(best[1]), "off": float(best[2]), "lv": float(best[3]), "mv": float(best[4])}
     return LEFT if best[2] > 0 else RIGHT
