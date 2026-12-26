@@ -1,6 +1,7 @@
 #include "selfdrive/ui/qt/onroad/alerts.h"
 
 #include <QPainter>
+#include <algorithm>
 #include <map>
 
 #include "selfdrive/ui/qt/util.h"
@@ -54,9 +55,56 @@ OnroadAlerts::Alert OnroadAlerts::getAlert(const SubMaster &sm, uint64_t started
   return a;
 }
 
+// The automatic brake hold message: a narrow panel on the left under the MAX speed box, with the text written top to bottom,
+// instead of the bar across the bottom. It stays up the whole time the car waits at a light, and the bar covered the road
+// and the car in front.
+void OnroadAlerts::drawBrakeHoldPanel(QPainter &p, const QRect &r) {
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setRenderHint(QPainter::TextAntialiasing);
+
+  // same look as the MAX speed box above it
+  p.setPen(QPen(QColor(255, 255, 255, 75), 6));
+  p.setBrush(QColor(0, 0, 0, 166));
+  p.drawRoundedRect(r, 32, 32);
+
+  // brake hold symbol: a circle with an H between two arcs, green while the brake is held
+  const QColor green(64, 214, 124);
+  const QPoint c(r.center().x(), r.top() + 84);
+  p.setBrush(Qt::NoBrush);
+  p.setPen(QPen(green, 7, Qt::SolidLine, Qt::RoundCap));
+  p.drawEllipse(c, 36, 36);
+  const QRect arc(c.x() - 54, c.y() - 54, 108, 108);
+  p.drawArc(arc, 142 * 16, 76 * 16);
+  p.drawArc(arc, -38 * 16, 76 * 16);
+  p.setPen(green);
+  p.setFont(InterFont(46, QFont::Bold));
+  p.drawText(QRect(c.x() - 36, c.y() - 36, 72, 72), Qt::AlignCenter, "H");
+
+  // the text, one character under the other
+  const int n = alert.text1.length();
+  if (n > 0) {
+    const int top = c.y() + 54 + 26;
+    const int pitch = std::min(74, (r.bottom() - 28 - top) / n);
+    p.setPen(QColor(0xff, 0xff, 0xff));
+    p.setFont(InterFont(std::max(20, pitch * 9 / 10), QFont::DemiBold));
+    for (int i = 0; i < n; i++) {
+      p.drawText(QRect(r.left(), top + i * pitch, r.width(), pitch), Qt::AlignCenter, alert.text1.mid(i, 1));
+    }
+  }
+}
+
 void OnroadAlerts::paintEvent(QPaintEvent *event) {
   if (alert.size == cereal::ControlsState::AlertSize::NONE) {
     return;
+  }
+
+  if (alert.size == cereal::ControlsState::AlertSize::SMALL && alert.type.startsWith("automaticBrakehold")) {
+    const QRect panel(46, 300, 200, height() - 300 - 60);
+    if (panel.height() >= 400) {
+      QPainter p(this);
+      drawBrakeHoldPanel(p, panel);
+      return;
+    }
   }
   static std::map<cereal::ControlsState::AlertSize, const int> alert_heights = {
     {cereal::ControlsState::AlertSize::SMALL, 271},
