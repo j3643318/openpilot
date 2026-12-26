@@ -69,6 +69,7 @@ typedef struct UIScene {
   float light_sensor = -1;
   bool started, ignition, is_metric, recording_audio, longitudinal_control, alka_active;
   uint64_t started_frame;
+  bool lite = false;
   bool onroadScreenOff;
   bool blind_spot_left;
   bool blind_spot_right;
@@ -127,6 +128,10 @@ public:
     offroad_brightness = std::clamp(brightness, 0, 100);
   }
 
+  // quick dim button on the driving screen
+  bool dimOn() const { return dim_on; }
+  void setDim(bool on);
+
 private:
   bool awake = false;
   int interactive_timeout = 0;
@@ -134,6 +139,8 @@ private:
 
   int offroad_brightness = BACKLIGHT_OFFROAD;
   int last_brightness = 0;
+  bool dim_on = false;
+  int dim_percent = 5;
   FirstOrderFilter brightness_filter;
   QFuture<void> brightness_future;
 

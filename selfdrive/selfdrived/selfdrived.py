@@ -74,6 +74,11 @@ class SelfdriveD(CruiseHelper):
     self.sensor_packets = ["accelerometer", "gyroscope"]
     self.camera_packets = ["roadCameraState", "driverCameraState", "wideRoadCameraState"]
 
+    # Jetson support: that hardware has no driver camera, and driver monitoring and logging are not started (see manager.py)
+    self.dp_jetson = self.params.get_bool("dp_jetson")
+    if self.dp_jetson:
+      self.camera_packets = ["roadCameraState", "wideRoadCameraState"]
+
     # TODO: de-couple selfdrived with card/conflate on carState without introducing controls mismatches
     self.car_state_sock = messaging.sub_sock('carState', timeout=20)
 
@@ -83,6 +88,8 @@ class SelfdriveD(CruiseHelper):
     if REPLAY:
       # no vipc in replay will make them ignored anyways
       ignore += ['roadCameraState', 'wideRoadCameraState']
+    if self.dp_jetson:
+      ignore += ['driverCameraState', 'driverMonitoringState']
     self.sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'liveCalibration',
                                    'carOutput', 'driverMonitoringState', 'longitudinalPlan', 'livePose', 'liveDelay',
                                    'managerState', 'liveParameters', 'radarState', 'liveTorqueParameters',
@@ -127,6 +134,9 @@ class SelfdriveD(CruiseHelper):
 
     self.ignored_processes = {'mapd', }
     self.nn_alert_shown = False
+
+    if self.dp_jetson:
+      self.ignored_processes |= {"dmonitoringd", "dmonitoringmodeld", "logmessaged", "loggerd", "tombstoned", "uploader"}
 
     # Determine startup event
     self.startup_event = EventName.startup if build_metadata.openpilot.comma_remote and build_metadata.tested_channel else EventName.startupMaster
@@ -220,7 +230,7 @@ class SelfdriveD(CruiseHelper):
     if not self.CP.pcmCruise and CS.vCruise > 250 and resume_pressed:
       self.events.add(EventName.resumeBlocked)
 
-    if not self.CP.notCar:
+    if not self.CP.notCar and not self.dp_jetson:
       self.events.add_from_msg(self.sm['driverMonitoringState'].events)
 
     # Add car events, ignore if CAN isn't valid

@@ -32,6 +32,7 @@ protected:
   };
 
   void paintEvent(QPaintEvent*) override;
+  void drawBrakeHoldPanel(QPainter &p, const QRect &r);
   OnroadAlerts::Alert getAlert(const SubMaster &sm, uint64_t started_frame);
 
   QColor bg;
