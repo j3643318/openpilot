@@ -101,9 +101,14 @@ function launch {
 
   python ./force_car_recognition.py
 
-  # flask (the web page) and kaitaistruct (GPS) have to be installed once, which needs a network connection.
-  # These steps used to run on every boot. Now they only run while one of the two is still missing,
-  # so a boot without network no longer restarts the network and waits on apt and pip.
+  # flask (the web page) and kaitaistruct (GPS) are not part of the system image.
+  # Copies are kept in third_party/pydeps, so nothing has to be downloaded at boot and the device
+  # also starts without a network connection. They are only used when the system has none of its own.
+  if ! python -c "import flask, kaitaistruct" > /dev/null 2>&1; then
+    export PYTHONPATH="$PYTHONPATH:$PWD/third_party/pydeps"
+  fi
+
+  # Last resort, should the copies above not load: install them from the internet, as this branch used to do on every boot.
   if ! python -c "import flask, kaitaistruct" > /dev/null 2>&1; then
     cat /etc/resolv.conf
     echo "nameserver 8.8.8.8" | sudo tee /etc/resolv.conf
