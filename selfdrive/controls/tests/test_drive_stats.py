@@ -1,0 +1,148 @@
+import math
+
+from openpilot.selfdrive.controls.lib import drive_stats as ds
+from openpilot.selfdrive.controls.lib.drive_stats import DriveStats, Reversals, read_drives, report_lines
+
+DT = 0.05
+
+
+def drive(st, secs, t0=0.0, v=lambda t: 20.0, a=lambda t: 0.0, steer=lambda t: 0.0, pressed=lambda t: False, gas=lambda t: False,
+          brake=lambda t: False, cruise=lambda t: True, blinker=lambda t: False, lat=lambda t: True, lane=lambda t: (-1.7, 1.7, 0.9, 0.9)):
+  for i in range(int(secs / DT)):
+    t = t0 + i * DT
+    st.update(t, v(t), a(t), steer(t), pressed(t), gas(t), brake(t), cruise(t), blinker(t), lat(t), lane(t))
+  return t0 + secs
+
+
+def new(tmp_path):
+  return DriveStats(str(tmp_path / "s.json"), threaded=False, steer_ratio=15.0, wheelbase=2.7, cfg={"NNFF": True})
+
+
+class TestReversals:
+  def test_counts_swings_bigger_than_the_gap(self):
+    r = Reversals(0.5)
+    n = sum(r.update(1.0 * math.sin(2 * math.pi * 0.5 * i * DT)) for i in range(int(10 / DT)))   # 5 full swings of +-1
+    assert 8 <= n <= 10
+    r = Reversals(0.5)
+    assert sum(r.update(0.2 * math.sin(2 * math.pi * 0.5 * i * DT)) for i in range(int(10 / DT))) == 0   # +-0.2 is below the gap
+
+
+class TestSteering:
+  def test_wander_in_the_lane_and_steering_reversals(self, tmp_path):
+    st = new(tmp_path)
+    # car sways +-0.2 m in the lane every 5 s, steering wheel +-1 deg at the same pace, 72 km/h
+    sway = lambda t: 0.2 * math.sin(2 * math.pi * t / 5.0)
+    drive(st, 120.0, steer=lambda t: 1.0 * math.sin(2 * math.pi * t / 5.0), lane=lambda t: (-1.7 - sway(t), 1.7 - sway(t), 0.9, 0.9))
+    s = st.d["lat"][2]
+    assert st.d["lat"][0]["t"] == 0 and st.d["lat"][1]["t"] == 0
+    assert 119 < s["t"] < 120.01 and s["st_t"] == s["t"]
+    wander = math.sqrt(s["ln_dd"] / s["ln_n"])
+    assert 0.10 < wander < 0.16                                 # +-0.2 m sine is 0.14 rms
+    assert abs(s["ln_s"] / s["ln_n"]) < 0.02                    # centred on average
+    assert 40 <= s["rev"] <= 48                                 # 2 per swing, 24 swings
+    assert st.d["steer_fix"] == 0
+
+  def test_steady_offset_is_reported_as_offset_not_wander(self, tmp_path):
+    st = new(tmp_path)
+    drive(st, 60.0, lane=lambda t: (-1.4, 2.0, 0.9, 0.9))       # car sits 0.3 m left of the middle
+    s = st.d["lat"][2]
+    assert abs(s["ln_s"] / s["ln_n"] + 0.3) < 0.01
+    assert math.sqrt(s["ln_dd"] / s["ln_n"]) < 0.01 and s["rev"] == 0
+
+  def test_driver_hands_blinker_and_curves_are_left_out(self, tmp_path):
+    st = new(tmp_path)
+    t = drive(st, 20.0)
+    base = st.d["lat"][2]["t"]
+    t = drive(st, 5.0, t, pressed=lambda t: True)               # driver corrects once
+    assert st.d["steer_fix"] == 1 and st.d["lat"][2]["t"] == base
+    t = drive(st, 10.0, t)
+    assert abs(st.d["lat"][2]["t"] - (base + 8.0)) < 0.2        # 2 s to settle after the hands come off
+    t = drive(st, 5.0, t, blinker=lambda t: True, pressed=lambda t: True)   # a lane change by the driver is not a correction
+    assert st.d["steer_fix"] == 1
+    t = drive(st, 10.0, t, lat=lambda t: False)                 # system not steering: nothing is counted
+    before = dict(st.d["lat"][2])
+    t = drive(st, 20.0, t, steer=lambda t: 12.0)                # a real curve (2.7 m/s2): counted for jerk, not as "straight"
+    s = st.d["lat"][2]
+    assert s["t"] > before["t"] + 15 and s["st_t"] == before["st_t"] and s["ln_n"] == before["ln_n"]
+
+  def test_bad_lane_lines_are_ignored(self, tmp_path):
+    st = new(tmp_path)
+    drive(st, 30.0, lane=lambda t: (-1.7, 1.7, 0.2, 0.9))       # left line unsure
+    drive(st, 30.0, 30.0, lane=lambda t: (-1.0, 1.0, 0.9, 0.9)) # 2 m wide: wrong line
+    drive(st, 30.0, 60.0, lane=lambda t: None)
+    assert st.d["lat"][2]["ln_n"] == 0 and st.d["lat"][2]["st_t"] > 80
+
+
+class TestAccelBrake:
+  def test_accel_spread_jerk_and_hard_brake(self, tmp_path):
+    st = new(tmp_path)
+    t = drive(st, 30.0)                                                        # steady
+    t = drive(st, 4.0, t, a=lambda t: -2.5)                                    # one hard brake
+    t = drive(st, 30.0, t, a=lambda t: 0.8 * math.sin(2 * math.pi * t / 4.0)) # speeding up and slowing down every 4 s
+    s = st.d["long"][2]
+    assert st.d["hard_brake"] == 1 and abs(st.d["a_min"] + 2.5) < 1e-6
+    assert abs(s["hist"][0] - 4.0) < 0.2                                       # time below -2.0
+    assert 15 <= s["rev"] <= 18                                                # 2 per swing, 7.5 swings, plus the brake going on and off
+    assert 0.5 < math.sqrt(s["jk_ss"] / s["jk_n"]) < 3.0
+
+  def test_only_counted_while_the_system_drives(self, tmp_path):
+    st = new(tmp_path)
+    t = drive(st, 20.0, cruise=lambda t: False, a=lambda t: -3.0)              # driver braking hard with cruise off
+    assert st.d["long_t"] == 0 and st.d["hard_brake"] == 0 and st.d["brake_ovr"] == 0
+    t = drive(st, 10.0, t)
+    t = drive(st, 3.0, t, gas=lambda t: True)                                  # driver adds throttle
+    t = drive(st, 10.0, t)
+    assert st.d["gas_ovr"] == 1 and abs(st.d["long_t"] - (9.0 + 9.0)) < 0.3    # 1 s to settle each time
+    t = drive(st, 0.05, t)
+    drive(st, 3.0, t, brake=lambda t: True, cruise=lambda t: False)            # brake press drops out of cruise at once
+    assert st.d["brake_ovr"] == 1
+
+  def test_stop_records_the_last_second(self, tmp_path):
+    st = new(tmp_path)
+    # 10 m/s, brake at 1.0 m/s2 down to a stop, then stand still
+    v = lambda t: max(10.0 - 1.0 * max(t - 5.0, 0.0), 0.0)
+    drive(st, 25.0, v=v, a=lambda t: -1.0 if 5.0 < t < 15.0 else 0.0)
+    assert len(st.d["stops"]) == 1
+    last, peak = st.d["stops"][0]
+    assert 0.85 < last < 1.05 and abs(peak - 1.0) < 0.05
+    # a stop the driver made is not recorded
+    st2 = DriveStats(str(tmp_path / "s2.json"), threaded=False)
+    drive(st2, 25.0, v=v, brake=lambda t: 5.0 < t < 15.0, cruise=lambda t: t < 5.0)
+    assert st2.d["stops"] == []
+
+
+class TestFile:
+  def test_saved_every_half_minute_and_kept_per_drive(self, tmp_path):
+    path = str(tmp_path / "s.json")
+    for k in range(ds.MAX_DRIVES + 3):
+      st = DriveStats(path, threaded=False)
+      st.d["start"] = f"2026-12-28 06:{k:02d}:00"
+      drive(st, 65.0)
+    drives = read_drives(path)
+    assert len(drives) == ds.MAX_DRIVES and drives[-1]["start"].endswith(f"{ds.MAX_DRIVES + 2:02d}:00")
+    assert 1100 < drives[-1]["m"] < 1300                       # saved at 60 s of the 65 s
+    st = DriveStats(path, threaded=False)
+    drive(st, 10.0, v=lambda t: 2.0)                           # moving the car a few metres is not a drive
+    st.save()
+    assert len(read_drives(path)) == ds.MAX_DRIVES and read_drives(path)[-1]["m"] > 1000
+
+  def test_report_text(self, tmp_path):
+    import json
+    path = str(tmp_path / "s.json")
+    assert "還沒有資料" in report_lines(path)[0]
+    for k in range(8):
+      st = DriveStats(path, threaded=False, cfg={"NNFF": True, "平滑煞停": False})
+      st.d["start"] = f"2026-12-28 06:{k:02d}:00"
+      v = lambda t: 20.0 if t < 100 else max(20.0 - 1.0 * (t - 100.0), 0.0)
+      drive(st, 130.0, v=v, a=lambda t: -1.0 if 100 < t < 120 else 0.0, steer=lambda t: math.sin(t))
+      st.save()
+    out = report_lines(path)
+    assert "Claude" in out[0] and out[1].startswith("欄位")
+    rows = [json.loads(l) for l in out[2:]]                      # one drive per line, newest first, at most 6
+    assert [r["start"][-5:-3] for r in rows] == ["07", "06", "05", "04", "03", "02"]
+    assert len(rows[0]["stops"]) == 1 and rows[0]["cfg"] == {"NNFF": True, "平滑煞停": False} and rows[0]["lat"][2]["rev"] > 0
+    # a broken file must not break the page
+    open(path, "w").write('{"drives":[{"start":"x"}]}')
+    assert json.loads(report_lines(path)[2]) == {"start": "x"}
+    open(path, "w").write('not json')
+    assert "還沒有資料" in report_lines(path)[0]

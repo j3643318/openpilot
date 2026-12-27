@@ -13,6 +13,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.simple_kalman import KF1D
 from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, RadarSideMonitor, NONE, LEFT, RIGHT
 from openpilot.selfdrive.controls.lib.cut_in_recorder import CutInRecorder
+from openpilot.selfdrive.controls.lib.drive_stats import DriveStats
 from openpilot.selfdrive.controls.lib.lead_depart_monitor import LeadDepartMonitor
 
 
@@ -244,6 +245,28 @@ class RadarD:
     self.frame = 0
     self.low_speed_min_cnt = 0
 
+    # T.O.P record: per-drive smoothness numbers (steering and accel/brake). Only adds things up, changes no control.
+    # Set up in main(); has its own socket so it never touches the checks of the radar's own inputs.
+    self.drive_stats: DriveStats | None = None
+    self.stats_sm: messaging.SubMaster | None = None
+
+  def update_drive_stats(self, sm: messaging.SubMaster) -> None:
+    if self.drive_stats is None or self.stats_sm is None or not sm.seen['carState']:
+      return
+    try:
+      self.stats_sm.update(0)
+      cs = sm['carState']
+      md = sm['modelV2']
+      lane = None
+      if len(md.laneLines) >= 3 and len(md.laneLineProbs) >= 3 and len(md.laneLines[1].y) and len(md.laneLines[2].y):
+        lane = (float(md.laneLines[1].y[0]), float(md.laneLines[2].y[0]), float(md.laneLineProbs[1]), float(md.laneLineProbs[2]))
+      self.drive_stats.update(self.current_time, float(cs.vEgo), float(cs.aEgo), float(cs.steeringAngleDeg), bool(cs.steeringPressed),
+                              bool(cs.gasPressed), bool(cs.brakePressed), bool(cs.cruiseState.enabled),
+                              bool(cs.leftBlinker or cs.rightBlinker), bool(self.stats_sm['carControl'].latActive), lane)
+    except Exception:
+      cloudlog.exception("T.O.P drive stats failed, switched off for this drive")
+      self.drive_stats = None
+
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     if self.frame % int(1. / DT_MDL) == 0:
       self.low_speed_min_cnt = LOW_SPEED_LEAD_MIN_CNT if self.params.get_bool("SmoothStops") else 0
@@ -256,6 +279,8 @@ class RadarD:
       self.v_ego = sm['carState'].vEgo
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
+
+    self.update_drive_stats(sm)
 
     ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel, pt.measured] for pt in rr.points}
 
@@ -384,6 +409,15 @@ def main() -> None:
   pm = messaging.PubMaster(['radarState'])
 
   RD = RadarD(CP.radarDelay)
+  try:
+    params = Params()
+    RD.drive_stats = DriveStats(steer_ratio=CP.steerRatio, wheelbase=CP.wheelbase,
+                                cfg={"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"),
+                                     "實驗模式": params.get_bool("ExperimentalMode")})
+    RD.stats_sm = messaging.SubMaster(['carControl'])
+  except Exception:
+    cloudlog.exception("T.O.P drive stats could not start")
+    RD.drive_stats = None
 
   while 1:
     sm.update()

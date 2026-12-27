@@ -40,6 +40,10 @@ SIDE_DEDUP_D = 3.0         # [m] 距離差這麼少的第二筆視為同一台�
 FINE_LEN = 36              # 事件裡附上對方最近這麼多筆 (每筆 0.05 秒) 的左右位置，用來看雷達讀數實際有多抖 (和雷達版判斷看的 1.8 秒一樣長)
 SIDE_MIN_EGO = 10 / 3.6    # [m/s] 自己慢於這個車速時不記「雷達看到實際切入」(起步、停車場裡近處的讀數亂跳)
 SIDE_OWN_LEAD_T = 10.0     # [s] 這段時間內本來就是正前方的前車、只是讀數晃到旁邊又回來的，不算切入
+SIDE_MIN_T = 0.25          # [s] 要連續這麼久都在旁邊才算 (只有一兩筆讀數跳到旁邊的不算)
+SIDE_SAME_D = 2.0          # [m] 同一個位置 (前後差不到這麼多、
+SIDE_SAME_V = 1.5          # [m/s] 速度也差不多) 本來就有一個在正前方的雷達點: 是同一台車上的第二個反射點，不算切入
+SIDE_SAME_OFF = 0.8        # [m] 上面說的「在正前方」
 LOCAL_TZ = timezone(timedelta(hours=8))   # 記錄上的時間一律用台灣時間 (1019 的系統時鐘是 UTC)
 
 
@@ -114,6 +118,7 @@ class CutInRecorder:
     self.last_hist_t = -1e9
     self.side_seen: dict[int, tuple[float, float]] = {}
     self.own_lead: dict[int, float] = {}   # 每個雷達目標最後一次「在正前方當前車、而且沒有從旁邊進來的記錄」的時間
+    self.inlane: deque = deque(maxlen=600)  # 最近 2 秒在正前方的雷達點 (時間, 編號, 前方距離, 速度)
     self.last_side_id = -1
     self.last_side = (-1e9, 0.0)
     self.last_blinker_t = -1e9
@@ -192,6 +197,7 @@ class CutInRecorder:
       self.buf.clear()
       self.side_seen.clear()
       self.own_lead.clear()
+      self.inlane.clear()
       if self.pending is not None:
         self._finish(self.pending[0], False)
         self.pending = None
@@ -307,20 +313,30 @@ class CutInRecorder:
     seen = self.side_seen
     present = set()
     far = max_dist(v_ego) * 1.5
+    while self.inlane and t - self.inlane[0][0] > 2.0:
+      self.inlane.popleft()
     for tid, d, off, v_lead in pts:
       present.add(tid)
+      if abs(off) < SIDE_SAME_OFF and (tid not in seen or t - seen[tid][0] > SIDE_WINDOW):   # 不是剛從旁邊進來的點
+        self.inlane.append((t, tid, d, v_lead))
       if abs(off) >= SIDE_OFF and d < far:
         if v_lead >= SIDE_MIN_V:
-          seen[tid] = (t, off)
+          prev = seen.get(tid)
+          start = prev[2] if prev is not None and t - prev[0] <= 0.15 else t
+          seen[tid] = (t, off, start, max(prev[3] if prev is not None else 0.0, t - start))
         else:
           seen.pop(tid, None)
       elif tid == lead_id and abs(off) < SIDE_IN and tid not in seen:
         self.own_lead[tid] = t
       elif tid == lead_id and tid != self.last_side_id and tid in seen and abs(off) < SIDE_IN and v_ego > 1.0:
-        t_side, off_side = seen[tid]
+        t_side, off_side, _, side_run = seen[tid]
         same_car = t - self.last_side[0] <= SIDE_DEDUP_T and abs(d - self.last_side[1]) <= SIDE_DEDUP_D
         was_own_lead = t - self.own_lead.get(tid, -1e9) <= SIDE_OWN_LEAD_T
-        if t - t_side <= SIDE_WINDOW and v_lead >= SIDE_MIN_V and not same_car and not was_own_lead and v_ego >= SIDE_MIN_EGO:
+        # 同一台車 (多半是大車) 上的第二個反射點: 0.3~2 秒前，同一個位置、同樣速度，本來就有別的點在正前方
+        second_point = any(q[1] != tid and 0.3 <= t - q[0] and abs(q[3] - v_lead) < SIDE_SAME_V and
+                           abs(q[2] + (q[3] - v_ego) * (t - q[0]) - d) < SIDE_SAME_D for q in self.inlane)
+        if (t - t_side <= SIDE_WINDOW and v_lead >= SIDE_MIN_V and not same_car and not was_own_lead and v_ego >= SIDE_MIN_EGO
+            and side_run >= SIDE_MIN_T and not second_point):
           self.last_side_id = tid
           self.last_side = (t, d)
           ev2 = {"type": "side_lead", "side": "L" if off_side > 0 else "R", "kph": kph, "id": int(tid), "d": r1(d), "v": r1(v_lead),
@@ -344,7 +360,11 @@ class CutInRecorder:
       new_closer = p0 > LEAD_PROB and changed and (x0 - RADAR_TO_CAMERA) < max_dist(v_ego)
       if new_closer and not alerted and t - self.last_miss_t > MISS_MIN_GAP:
         self.last_miss_t = t
-        self._emit({"type": "new_lead_no_alert", "kph": kph,
+        # 新前車如果比我快、正在拉開 (從旁邊超過去再併進來)，本來就不提醒: 記下相對速度，統計時分開算
+        vrel = None
+        if lead_one.status and abs(lead_one.dRel - (x0 - RADAR_TO_CAMERA)) < 6.0:
+          vrel = r1(lead_one.vRel)
+        self._emit({"type": "new_lead_no_alert", "kph": kph, "vrel": vrel,
                     "lead": [r2(p0), r1(x0 - RADAR_TO_CAMERA), r2(y0)],
                     "prev": [r2(pp), r1(px - RADAR_TO_CAMERA), r2(py)],
                     "p": [r2(leads[0][0]), r2(leads[1][0]), r2(leads[2][0])],
