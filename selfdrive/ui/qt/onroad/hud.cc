@@ -314,59 +314,15 @@ void HudRenderer::drawIcon(QPainter &p, QPoint pos, const QPixmap &img,
 }
 
 void HudRenderer::drawDrivingPersonalities(QPainter &p, const QRect &rect) {
-  // Declare the variables
-  static QElapsedTimer timer;
-  static bool displayText = false;
-  static int lastProfile = 4;
-  constexpr int fadeDuration = 1000; // 1 second
-  constexpr int textDuration = 3000; // 3 seconds
-
   // Set the x and y coordinates
   int x = rightHandDM ? rect.right() - (btn_size - 24) / 2 - (bdr_s * 2) - 250 : rect.right() - (btn_size - 96) / 2 - (bdr_s * 2);
   const int y = rect.bottom() - footer_h / 2 - 80;
 
-  // Enable Antialiasing
   p.setRenderHint(QPainter::Antialiasing);
-  p.setRenderHint(QPainter::TextAntialiasing);
 
-  // Select the appropriate profile image/text
+  // 藍色格子直接表示跟車距離: 1 格 = Aggressive，2 格 = Standard，3 格 = Relaxed。切換時立刻換圖，不再先顯示 3 秒文字
   int index = qBound(0, personalityProfile, 2);
-  QPixmap &profile_image = profile_data[index].first;
-  QString profile_text = profile_data[index].second;
-
-  // Display the profile text when the user changes profiles
-  if (lastProfile != personalityProfile) {
-    displayText = true;
-    lastProfile = personalityProfile;
-    timer.restart();
-  }
-
-  // Set the text display
-  displayText = !timer.hasExpired(textDuration);
-
-  // Set the elapsed time since the profile switch
-  int elapsed = timer.elapsed();
-
-  // Calculate the opacity for the text and image based on the elapsed time
-  qreal textOpacity = qBound(0.0, (1.0 - static_cast<qreal>(elapsed - textDuration) / fadeDuration), 1.0);
-  qreal imageOpacity = qBound(0.0, (static_cast<qreal>(elapsed - textDuration) / fadeDuration), 1.0);
-
-  // Draw the profile text with the calculated opacity
-  if (displayText && textOpacity > 0.0) {
-    p.setFont(InterFont(40, QFont::Bold));
-    p.setPen(QColor(255, 255, 255));
-    // Calculate the center position for text
-    QFontMetrics fontMetrics(p.font());
-    int textWidth = fontMetrics.horizontalAdvance(profile_text);
-    // Apply opacity to the text
-    p.setOpacity(textOpacity);
-    p.drawText(x - textWidth / 2, y + fontMetrics.height() / 2, profile_text);
-  }
-
-  // Draw the profile image with the calculated opacity
-  if (imageOpacity > 0.0) {
-    drawIcon(p, QPoint(x, y), profile_image, blackColor(0), imageOpacity);
-  }
+  drawIcon(p, QPoint(x, y), profile_data[index].first, blackColor(0), 1.0);
 }
 
 void HudRenderer::drawTimSignals(QPainter &p, const QRect &rect) {
