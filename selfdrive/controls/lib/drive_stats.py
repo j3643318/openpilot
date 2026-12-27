@@ -1,0 +1,343 @@
+"""
+行車平順度統計 (T.O.P)。
+
+每一趟 (發動到熄火) 累計幾個簡單的數字，寫在 /data/media/0/top_drive_stats.json，原始數字附在 T.O.P 記錄頁
+(使用者把整頁貼給 Claude，由 Claude 判讀)，用來回答「方向盤穩不穩、加減速順不順」，不必靠感覺：
+
+方向盤 (只算系統在轉、駕駛沒有施力、沒有打方向燈的時候)
+  - 直線時在車道內的位置: 平均偏哪一邊、左右晃多少 (用鏡頭看到的左右車道線)
+  - 直線時方向盤來回修正的次數 (每分鐘)
+  - 橫向頓挫 (橫向加速度變化的快慢)
+  - 駕駛出手修正方向盤的次數
+油門煞車 (只算系統在控制、駕駛沒有踩油門或煞車的時候)
+  - 加減速的強度分佈、最大減速、急煞次數
+  - 頓挫 (加速度變化的快慢)、加速減速來回切換的次數 (每分鐘)
+  - 每次停車前最後 1 秒的減速 (停下來那一下會不會點頭)
+  - 駕駛踩油門、踩煞車介入的次數
+
+這裡只做加總，不影響任何控制。由 radard 每 0.05 秒呼叫一次，外面包了 try，出錯就停止統計。
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import queue
+import threading
+from collections import deque
+
+from openpilot.selfdrive.controls.lib.cut_in_recorder import log_path, now_str
+
+BANDS_KPH = (40.0, 70.0)             # 車速分三段: 40 以下、40~70、70 以上
+BAND_NAMES = ("40以下", "40到70", "70以上")
+MAX_DRIVES = 12                      # 檔案裡保留最近這麼多趟
+MIN_DRIVE_M = 300.0                  # 開不到這麼遠的不算一趟 (挪車)
+SAVE_EVERY = 30.0                    # [s] 每隔這麼久存一次 (熄火時程序直接被關掉，所以要定時存)
+
+LAT_MIN_V = 20 / 3.6                 # [m/s] 低於這個車速不算方向盤的統計
+LAT_SETTLE = 2.0                     # [s] 駕駛放手、方向燈熄掉、系統接手之後，等這麼久才開始算
+STRAIGHT_LAT_ACCEL = 0.7             # [m/s2] 橫向加速度小於這個算直線
+LANE_MIN_PROB = 0.5                  # 左右車道線都要有這個把握才算車道內位置
+LANE_WIDTH = (2.6, 4.5)              # [m] 車道寬在這個範圍內才算 (不然多半是認錯線)
+LANE_SLOW_TAU = 8.0                  # [s] 車道內位置的慢速平均；「晃動」是位置減掉這個平均
+STEER_GAP_DEG = 0.5                  # [度] 方向盤反向轉超過這麼多才算一次來回
+LAT_JERK_TAU = 0.3                   # [s]
+LAT_JERK_HIGH = 1.0                  # [m/s3] 橫向頓挫超過這個的時間另外計
+
+LONG_SETTLE = 1.0                    # [s] 駕駛放開油門之後，等這麼久才開始算
+ACCEL_EDGES = (-2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5)   # [m/s2] 加減速分佈的分界
+JERK_TAU = 0.4                       # [s]
+JERK_HIGH = 2.0                      # [m/s3] 頓挫超過這個的時間另外計
+ACCEL_GAP = 0.4                      # [m/s2] 加速度反向變化超過這麼多才算一次來回
+HARD_BRAKE = -2.0                    # [m/s2] 減速超過這個算一次急煞
+HARD_BRAKE_END = -1.5
+STOP_V = 0.3                         # [m/s] 低於這個算停住
+STOP_FROM_V = 2.0                    # [m/s] 停住前 15 秒內要到過這個車速才算一次停車
+STOP_LAST_T = 1.0                    # [s] 看停住前這麼久的平均減速
+MAX_STOPS = 40
+
+
+def stats_path(base: str | None = None) -> str:
+  return os.path.join(os.path.dirname(base or log_path()), "top_drive_stats.json")
+
+
+def read_drives(path: str | None = None) -> list[dict]:
+  try:
+    with open(path or stats_path(), encoding="utf8") as f:
+      d = json.load(f)
+    drives = d.get("drives", []) if isinstance(d, dict) else []
+    return [x for x in drives if isinstance(x, dict)]
+  except Exception:
+    return []
+
+
+def band_of(v: float) -> int:
+  kph = v * 3.6
+  return 0 if kph < BANDS_KPH[0] else (1 if kph < BANDS_KPH[1] else 2)
+
+
+class Reversals:
+  """數一個訊號來回的次數: 從上一個極值往反方向走超過 gap 就算一次"""
+  def __init__(self, gap: float):
+    self.gap = gap
+    self.reset()
+
+  def reset(self) -> None:
+    self.ext: float | None = None
+    self.dir = 0
+
+  def update(self, x: float) -> bool:
+    if self.ext is None:
+      self.ext = x
+      return False
+    if self.dir == 0:
+      if abs(x - self.ext) >= self.gap:
+        self.dir = 1 if x > self.ext else -1
+        self.ext = x
+      return False
+    if (x - self.ext) * self.dir > 0:
+      self.ext = x
+      return False
+    if (self.ext - x) * self.dir >= self.gap:
+      self.dir = -self.dir
+      self.ext = x
+      return True
+    return False
+
+
+def _lat_band() -> dict:
+  return {"t": 0.0, "m": 0.0, "st_t": 0.0, "rev": 0, "ln_n": 0, "ln_s": 0.0, "ln_ss": 0.0, "ln_dd": 0.0,
+          "jk_n": 0, "jk_ss": 0.0, "jk_hi": 0.0}
+
+
+def _long_band() -> dict:
+  return {"t": 0.0, "m": 0.0, "hist": [0.0] * (len(ACCEL_EDGES) + 1), "jk_n": 0, "jk_ss": 0.0, "jk_hi": 0.0, "rev": 0}
+
+
+class DriveStats:
+  def __init__(self, path: str | None = None, threaded: bool = True, steer_ratio: float = 15.0, wheelbase: float = 2.7,
+               cfg: dict | None = None):
+    self.path = path or stats_path()
+    self.sr_l = max(steer_ratio, 5.0) * max(wheelbase, 1.0)
+    self.cfg = dict(cfg or {})
+    self.t_prev: float | None = None
+    self.t_save = 0.0
+    self.d: dict = {"start": now_str(), "end": "", "t": 0.0, "m": 0.0, "vmax": 0.0, "lat_t": 0.0, "long_t": 0.0,
+                    "steer_fix": 0, "gas_ovr": 0, "brake_ovr": 0, "hard_brake": 0, "a_min": 0.0, "stops": [],
+                    "lat": [_lat_band() for _ in BAND_NAMES], "long": [_long_band() for _ in BAND_NAMES], "cfg": self.cfg}
+    # 方向盤
+    self.lat_block_t = -1e9      # 最後一次「不能算」的時間 (駕駛施力、方向燈、系統沒在轉)
+    self.steer_rev = Reversals(STEER_GAP_DEG)
+    self.a_lat_prev: float | None = None
+    self.lat_jerk = 0.0
+    self.lane_slow: float | None = None
+    self.prev_pressed = False
+    self.prev_lat_active = False
+    self.blinker_t = -1e9
+    # 油門煞車
+    self.long_block_t = -1e9
+    self.accel_rev = Reversals(ACCEL_GAP)
+    self.a_prev: float | None = None
+    self.jerk = 0.0
+    self.in_hard_brake = False
+    self.prev_gas = False
+    self.prev_brake = False
+    self.prev_cruise = False
+    self.v_hist: deque = deque(maxlen=400)   # (t, v, a, 系統控制中) 最近 20 秒
+    self.stopped = True
+    self.q: queue.Queue | None = None
+    if threaded:
+      self.q = queue.Queue(maxsize=4)
+      threading.Thread(target=self._worker, daemon=True).start()
+
+  # ---- 存檔 ----
+  def _worker(self) -> None:
+    while True:
+      snap = self.q.get()
+      try:
+        self._store(snap)
+      except Exception:
+        pass
+
+  def _store(self, snap: dict) -> None:
+    # 讀舊檔、換掉這一趟、寫回去。都在另一條執行緒做，不佔用雷達程序的時間
+    drives = [x for x in read_drives(self.path) if x.get("start") != snap["start"]]
+    drives.append(snap)
+    text = json.dumps({"drives": drives[-MAX_DRIVES:]}, ensure_ascii=False, separators=(",", ":"))
+    tmp = self.path + ".tmp"
+    with open(tmp, "w", encoding="utf8") as f:
+      f.write(text)
+    os.replace(tmp, self.path)
+
+  def snapshot(self) -> dict:
+    def short(x):   # 小數留 3 位，記錄頁才不會太長
+      if isinstance(x, float):
+        return round(x, 3)
+      if isinstance(x, list):
+        return [short(v) for v in x]
+      if isinstance(x, dict):
+        return {k: short(v) for k, v in x.items()}
+      return x
+    d = short(self.d)
+    d["end"] = now_str()
+    return d
+
+  def save(self) -> None:
+    if self.d["m"] < MIN_DRIVE_M:
+      return
+    snap = self.snapshot()
+    if self.q is None:
+      self._store(snap)
+    else:
+      try:
+        self.q.put_nowait(snap)
+      except queue.Full:
+        pass
+
+  # ---- 每一筆 ----
+  def update(self, t: float, v: float, a: float, steer_deg: float, steer_pressed: bool, gas: bool, brake: bool,
+             cruise_on: bool, blinker: bool, lat_active: bool, lane: tuple[float, float, float, float] | None) -> None:
+    dt = 0.05 if self.t_prev is None else min(max(t - self.t_prev, 0.0), 0.2)
+    self.t_prev = t
+    d = self.d
+    b = band_of(v)
+    d["t"] += dt
+    d["m"] += v * dt
+    d["vmax"] = max(d["vmax"], v * 3.6)
+
+    self._lateral(t, dt, b, v, steer_deg, steer_pressed, blinker, lat_active, lane)
+    self._longitudinal(t, dt, b, v, a, gas, brake, cruise_on)
+
+    if t - self.t_save >= SAVE_EVERY:
+      self.t_save = t
+      self.save()
+
+  def _lateral(self, t, dt, b, v, steer_deg, steer_pressed, blinker, lat_active, lane) -> None:
+    d = self.d
+    if blinker:
+      self.blinker_t = t
+    # 駕駛出手修正: 系統在轉的時候駕駛施力 (打方向燈變換車道的不算)
+    if steer_pressed and not self.prev_pressed and lat_active and self.prev_lat_active and t - self.blinker_t > 1.5 and v >= LAT_MIN_V:
+      d["steer_fix"] += 1
+    self.prev_pressed = steer_pressed
+    self.prev_lat_active = lat_active
+    if lat_active:
+      d["lat_t"] += dt
+
+    a_lat = v * v * math.radians(steer_deg) / self.sr_l
+    if not lat_active or steer_pressed or blinker or v < LAT_MIN_V:
+      self.lat_block_t = t
+    if t - self.lat_block_t < LAT_SETTLE:
+      self.steer_rev.reset()
+      self.a_lat_prev = None
+      self.lat_jerk = 0.0
+      self.lane_slow = None
+      return
+
+    s = d["lat"][b]
+    s["t"] += dt
+    s["m"] += v * dt
+    if self.a_lat_prev is not None and dt > 0:
+      k = dt / (LAT_JERK_TAU + dt)
+      self.lat_jerk += k * ((a_lat - self.a_lat_prev) / dt - self.lat_jerk)
+      s["jk_n"] += 1
+      s["jk_ss"] += self.lat_jerk ** 2
+      if abs(self.lat_jerk) > LAT_JERK_HIGH:
+        s["jk_hi"] += dt
+    self.a_lat_prev = a_lat
+
+    if abs(a_lat) >= STRAIGHT_LAT_ACCEL:
+      self.steer_rev.reset()
+      self.lane_slow = None
+      return
+    s["st_t"] += dt
+    if self.steer_rev.update(steer_deg):
+      s["rev"] += 1
+    if lane is not None:
+      yl, yr, pl, pr = lane
+      if pl >= LANE_MIN_PROB and pr >= LANE_MIN_PROB and LANE_WIDTH[0] <= yr - yl <= LANE_WIDTH[1]:
+        pos = -(yl + yr) / 2.0          # 車子在車道裡的位置，正的是偏右
+        if self.lane_slow is None:
+          self.lane_slow = pos
+        self.lane_slow += dt / (LANE_SLOW_TAU + dt) * (pos - self.lane_slow)
+        s["ln_n"] += 1
+        s["ln_s"] += pos
+        s["ln_ss"] += pos * pos
+        s["ln_dd"] += (pos - self.lane_slow) ** 2
+      else:
+        self.lane_slow = None
+
+  def _longitudinal(self, t, dt, b, v, a, gas, brake, cruise_on) -> None:
+    d = self.d
+    # 駕駛介入: 系統控制中踩油門；系統控制中踩煞車 (踩下去系統就退出，所以看前一筆)
+    if gas and not self.prev_gas and cruise_on:
+      d["gas_ovr"] += 1
+    if brake and not self.prev_brake and (cruise_on or self.prev_cruise) and v > 1.5:
+      d["brake_ovr"] += 1
+    self.prev_gas, self.prev_brake, self.prev_cruise = gas, brake, cruise_on
+
+    ctrl = cruise_on and not gas and not brake
+    if not ctrl:
+      self.long_block_t = t
+    ok = t - self.long_block_t >= LONG_SETTLE
+    self.v_hist.append((t, v, a, ok))
+
+    # 停車: 系統控制下從行進到停住，記停住前最後 1 秒的平均減速
+    if v > STOP_FROM_V:
+      self.stopped = False
+    elif v < STOP_V and not self.stopped:
+      self.stopped = True
+      h = [x for x in self.v_hist if x[0] >= t - 15.0]
+      last = [x for x in h if x[0] >= t - STOP_LAST_T - 0.03]
+      if last and all(x[3] for x in last) and any(x[1] > STOP_FROM_V for x in h) and len(d["stops"]) < MAX_STOPS:
+        span = max(t - last[0][0], 0.2)
+        d["stops"].append([round((last[0][1] - v) / span, 2), round(-min(x[2] for x in h if x[0] >= t - 2.0), 2)])
+
+    if not ok:
+      self.accel_rev.reset()
+      self.a_prev = None
+      self.jerk = 0.0
+      self.in_hard_brake = False
+      return
+    d["long_t"] += dt
+    s = d["long"][b]
+    s["t"] += dt
+    s["m"] += v * dt
+    i = 0
+    while i < len(ACCEL_EDGES) and a >= ACCEL_EDGES[i]:
+      i += 1
+    s["hist"][i] += dt
+    d["a_min"] = min(d["a_min"], a)
+    if self.a_prev is not None and dt > 0:
+      k = dt / (JERK_TAU + dt)
+      self.jerk += k * ((a - self.a_prev) / dt - self.jerk)
+      s["jk_n"] += 1
+      s["jk_ss"] += self.jerk ** 2
+      if abs(self.jerk) > JERK_HIGH:
+        s["jk_hi"] += dt
+    self.a_prev = a
+    if v > 1.0 and self.accel_rev.update(a):
+      s["rev"] += 1
+    if a < HARD_BRAKE and not self.in_hard_brake:
+      self.in_hard_brake = True
+      d["hard_brake"] += 1
+    elif a > HARD_BRAKE_END:
+      self.in_hard_brake = False
+
+
+# ---- 記錄頁 ----
+# 使用者不看這一段，數字由 Claude 判讀，所以頁面上只放原始數字 (一趟一行) 和欄位說明
+LEGEND = ("欄位: t 秒、m 公尺、vmax km/h、lat_t 系統轉方向盤秒數、long_t 系統控制油門煞車秒數、steer_fix 駕駛出手修正方向盤次數、"
+          "gas_ovr/brake_ovr 駕駛踩油門/煞車介入次數、hard_brake 減速超過 2.0 次數、a_min 最大減速、stops 每次停車 [停住前1秒平均減速, 前2秒最大減速]；"
+          "lat/long 各三段車速 (40以下、40到70、70以上)。lat: t/m 有效秒數/公尺、st_t 直線秒數、rev 直線時方向盤來回次數 (0.5 度)、"
+          "ln_n/ln_s/ln_ss/ln_dd 車道內位置 (正=偏右) 的筆數/總和/平方和/減掉 8 秒平均後的平方和、jk_n/jk_ss/jk_hi 橫向頓挫筆數/平方和/超過 1.0 的秒數。"
+          "long: hist 加速度落在各區間的秒數 (分界 " + ",".join(f"{e:g}" for e in ACCEL_EDGES) + ")、jk_* 頓挫 (jk_hi 超過 2.0 的秒數)、rev 加減速來回次數 (0.4)")
+
+
+def report_lines(path: str | None = None, limit: int = 6) -> list[str]:
+  drives = read_drives(path)
+  if not drives:
+    return ["還沒有資料 (開超過 300 公尺之後才會開始記)"]
+  out = ["(這一段是給 Claude 分析用的數字，不用看，整頁貼給他就可以)", LEGEND]
+  out += [json.dumps(d, ensure_ascii=False, separators=(",", ":")) for d in reversed(drives[-limit:])]
+  return out

@@ -8,6 +8,7 @@ from cereal import car, log
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.cut_in_monitor import R_AWAY_DIST, R_AWAY_V, max_dist
 from openpilot.selfdrive.controls.lib.cut_in_recorder import SIDE_MIN_EGO, now_str, read_events, read_status, log_path
+from openpilot.selfdrive.controls.lib.drive_stats import report_lines as drive_report_lines, stats_path
 
 
 def _settings(params) -> list[str]:
@@ -63,8 +64,12 @@ def _learned(params) -> list[str]:
     if raw:
       with log.Event.from_bytes(raw) as m:
         t = m.liveTorqueParameters
-        out.append(f"方向盤扭力: {'已採用' if t.liveValid else '資料還不夠，尚未採用'}  扭力係數 {t.latAccelFactorFiltered:.3f}  摩擦 {t.frictionCoefficientFiltered:.3f}"
-                   f"  已收集 {t.totalBucketPoints:.0f} 筆 (需要 4000，時速 54 以上、系統在轉方向盤時才會收集)  這台車有使用學習值: {'是' if t.useParams else '否'}")
+        nnff = params.get_bool("NNFF")
+        state = "資料還不夠" if not t.liveValid else ("NNFF 開著，不採用學習值 (用 NNFF 自己的模型)" if nnff else "已採用")
+        out.append(f"方向盤扭力: {state}  目前使用 扭力係數 {t.latAccelFactorFiltered:.3f}  摩擦 {t.frictionCoefficientFiltered:.3f}"
+                   + (f"  這台車實際量到 扭力係數 {t.latAccelFactorRaw:.3f}  摩擦 {t.frictionCoefficientRaw:.3f}  偏移 {t.latAccelOffsetRaw:.3f}"
+                      if t.latAccelFactorRaw else "  (實際量到的數值還沒算出來)") +
+                   f"  已收集 {t.totalBucketPoints:.0f} 筆 (需要 4000，時速 54 以上、系統在轉方向盤時才會收集)")
     else:
       out.append("方向盤扭力: 還沒有資料")
   except Exception as e:
@@ -74,7 +79,10 @@ def _learned(params) -> list[str]:
     if raw:
       with log.Event.from_bytes(raw) as m:
         d = m.liveDelay
-        out.append(f"轉向延遲: 狀態 {d.status}  採用值 {d.lateralDelay:.3f} 秒  估計值 {d.lateralDelayEstimate:.3f} 秒  有效段數 {d.validBlocks} (時速 80 以上才會估計)")
+        if params.get_bool("DisableLagLearning"):
+          out.append(f"轉向延遲: 這個版本預設不學習，固定用 {d.lateralDelay:.3f} 秒 (所以狀態一直是 {d.status}、有效段數 {d.validBlocks}，這是正常的)")
+        else:
+          out.append(f"轉向延遲: 狀態 {d.status}  採用值 {d.lateralDelay:.3f} 秒  估計值 {d.lateralDelayEstimate:.3f} 秒  有效段數 {d.validBlocks}  進度 {d.calPerc}% (時速 80 以上才會估計)")
     else:
       out.append("轉向延遲: 還沒有資料")
   except Exception as e:
@@ -117,6 +125,14 @@ def _out_of_range(e: dict) -> str:
   return ""
 
 
+def _miss_away(e: dict) -> bool:
+  """「可能漏報」這一筆的新前車是不是比我快、正在拉開 (這種本來就不提醒)"""
+  try:
+    return e.get("vrel") is not None and float(e["vrel"]) > R_AWAY_V and float(e.get("lead", [0, 0, 0])[1]) > R_AWAY_DIST
+  except (TypeError, ValueError, IndexError):
+    return False
+
+
 def _event_line(i: int, e: dict) -> str:
   cfg = e.get("cfg", {})
   kind = e.get("type")
@@ -141,6 +157,7 @@ def _event_line(i: int, e: dict) -> str:
   if kind == "new_lead_no_alert":
     ld, pv = e.get("lead", [0, 0, 0]), e.get("prev", [0, 0, 0])
     return (f"#{i} {e.get('ts', '')} 可能漏報 {e.get('kph')}km/h 鏡頭突然認出前車 前方{ld[1]}m 偏{ld[2]}m (原本 把握{pv[0]} 前方{pv[1]}m)"
+            f"{' (對方比我快，正在拉開: 不算漏報)' if _miss_away(e) else ''}"
             f"{' (自己有打方向燈)' if e.get('blinker') else ''}")
   return f"#{i} {e.get('ts', '')} {kind}"
 
@@ -155,17 +172,24 @@ def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> st
   real_all = [e for e in events if e.get("type") == "side_lead" and not e.get("blinker")]
   real = [e for e in real_all if not _out_of_range(e)]
   real_alerted = sum(1 for e in real if e.get("alerted"))
-  miss = sum(1 for e in events if e.get("type") == "new_lead_no_alert" and not e.get("blinker"))
+  miss = sum(1 for e in events if e.get("type") == "new_lead_no_alert" and not e.get("blinker") and not _miss_away(e))
+  today = now_str()[:10]
+  t_cut = [e for e in cut if str(e.get("ts", "")).startswith(today)]
+  t_real = [e for e in real if str(e.get("ts", "")).startswith(today)]
   lines = ["T.O.P 記錄  " + now_str() + " (台灣時間)", "(全選複製這一頁的文字貼給 Claude 就可以；資料多的時候請改用「下載 T.O.P 記錄檔」)",
            "", "== 設定 =="]
   lines += _settings(params)
   lines += _radar_status(path)
   lines += ["", "== 系統學到的數值 =="] + _learned(params)
+  lines += ["", "== 行車平順度 (最近 6 趟，新的在前) =="] + drive_report_lines(stats_path(path))
   lines += ["", f"== 切入記錄 (最近 {len(events)} 筆) ==",
             f"切入提醒 {len(cut)} 次 (雷達 {by_radar} 次、鏡頭 {len(cut) - by_radar} 次)，其中之後真的成為前車 {hit} 次、沒有成為前車 {len(cut) - hit} 次",
             f"提醒範圍內雷達看到的實際切入 {len(real)} 次，其中有提醒 {real_alerted} 次、沒提醒 {len(real) - real_alerted} 次；"
             f"另有 {len(real_all) - len(real)} 次不在提醒範圍 (太遠、對方比我快正在拉開、或車速太低)；"
-            f"鏡頭突然認出前車 (可能漏報) {miss} 次 (自己打方向燈時的不計)"]
+            f"鏡頭突然認出前車 (可能漏報) {miss} 次 (自己打方向燈、對方比我快正在拉開的不計)",
+            f"其中今天 ({today[5:]}): 切入提醒 {len(t_cut)} 次 (成為前車 {sum(1 for e in t_cut if e.get('became_lead'))} 次、"
+            f"沒有 {sum(1 for e in t_cut if not e.get('became_lead'))} 次)；範圍內實際切入 {len(t_real)} 次 "
+            f"(有提醒 {sum(1 for e in t_real if e.get('alerted'))} 次、沒提醒 {sum(1 for e in t_real if not e.get('alerted'))} 次)"]
   lines += [_event_line(i + 1, e) for i, e in enumerate(events)] or ["(還沒有記錄)"]
   shown = events[-raw:] if raw > 0 else []
   lines += ["", f"== 原始資料 (最近 {len(shown)} 筆) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]

@@ -241,3 +241,28 @@ class TestCutInRecorder:
     ts = datetime.strptime(rec.now_str(), "%Y-%m-%d %H:%M:%S")
     assert abs((ts - now.replace(tzinfo=None)).total_seconds() - 8 * 3600) < 5
 
+  def test_stray_reading_and_second_point_on_the_same_car_are_not_cut_ins(self, tmp_path):
+    # seen in a real drive at 80 km/h: (a) a new radar point on the car we already follow starts with one reading 1.6 m to the
+    # side; (b) a second point on that same car (a wide vehicle) sits 1.5-2 m to the side for a second, then jumps to the middle.
+    def drive(path, side_from, side_to, own_lead_point):
+      radar, m = RadarSideMonitor(), CutInMonitor()
+      r = CutInRecorder(path, threaded=False)
+      v_ego = 22.0
+      for i in range(int(10.0 / DT)):
+        t = i * DT
+        pts = [(9, 47.0, 1.7 if side_from <= t < side_to else 0.2, 0.0, v_ego, True)] if t >= 3.0 else []
+        if own_lead_point:
+          pts.append((7, 47.2, 0.1, 0.0, v_ego, True))
+        lead = RadarLead(9 if t >= side_to + 0.3 else 7, 47.0)
+        lead.status = own_lead_point or t >= side_to + 0.3
+        leads = [(0.9, 48.5, 0.0)] * 3
+        side = radar.update(t, v_ego, pts, STRAIGHT, None, -1, False)
+        m.update(t, v_ego, leads, side)
+        offs = [(q[0], q[1], radar.offs.get(q[0], q[2]), v_ego) for q in pts]
+        r.update(t, v_ego, leads, m, lead, False, CFG, {"n": len(pts), "ok": True, "path": True, "blinker": False, "cand": radar.cand,
+                                                        "hist": radar.hist, "pts": offs})
+      return [e for e in read_events(path) if e["type"] == "side_lead"]
+    assert len(drive(str(tmp_path / "a.jsonl"), 3.0, 4.0, False)) == 1    # beside us for a second, nothing else there: a cut-in
+    assert drive(str(tmp_path / "b.jsonl"), 3.0, 3.1, False) == []        # two readings to the side only
+    assert drive(str(tmp_path / "c.jsonl"), 3.0, 4.0, True) == []         # another point of the same car was in front all along
+
