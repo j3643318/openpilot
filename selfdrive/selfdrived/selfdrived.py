@@ -102,6 +102,8 @@ class SelfdriveD(CruiseHelper):
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
     self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
+    # 行車畫面右下角有跟車距離圖示 (藍色格子) 時，切換跟車距離不再另外跳文字
+    self.personality_icon = self.params.get_bool("DrivingPersonalitiesUIWheel")
 
     car_recognized = self.CP.brand != 'mock'
 
@@ -455,7 +457,8 @@ class SelfdriveD(CruiseHelper):
         if not self.experimental_mode_switched:
           self.personality = (self.personality - 1) % 3
           self.params.put_nonblocking('LongitudinalPersonality', self.personality)
-          self.events.add(EventName.personalityChanged)
+          if not self.personality_icon:
+            self.events.add(EventName.personalityChanged)
         self.experimental_mode_switched = False
 
   def data_sample(self):
@@ -564,6 +567,7 @@ class SelfdriveD(CruiseHelper):
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
+      self.personality_icon = self.params.get_bool("DrivingPersonalitiesUIWheel")
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
       self.personality = self.params.get("LongitudinalPersonality", return_default=True)
       time.sleep(0.1)
