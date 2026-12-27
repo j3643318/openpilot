@@ -101,6 +101,44 @@ class TestRadarSideMonitor:
     # the same movement at 12 m is one
     assert sides(run(lambda t: [(q[0], 12.0, *q[2:]) for q in scene(t)], 8.0, v_ego=10.6)) == {NONE, RIGHT}
 
+  def test_far_targets_need_a_faster_move(self):
+    # seen on the road at 61-66 km/h: a car keeping pace in the next lane 44 m ahead, its reading drifting 1 m in 1.5 s (0.7 m/s).
+    # Three alerts in three minutes, it never came over. The sideways speed needed now grows with distance like the move does.
+    def pacing(speed, d):
+      return run(lambda t: [(7, d, max(3.7 - max(t - 2.0, 0.0) * speed, 2.5), 0.0, 17.5, True)], 8.0, v_ego=17.5)
+    assert sides(pacing(0.7, 44.0)) == {NONE}
+    assert sides(pacing(1.3, 44.0)) == {NONE, LEFT}
+    # close by, the same slow move still alerts
+    assert sides(pacing(0.7, 14.0)) == {NONE, LEFT}
+
+  def test_recorded_tracks(self):
+    # sideways positions of real radar tracks from the T.O.P record (seconds before the alert, metres from our path, right is negative)
+    def replay(fine, d, v_ego, v_lead):
+      m = RadarSideMonitor()
+      return {m.update(10.0 + t, v_ego, [(5, d, off, v_lead - v_ego, v_lead, True)], STRAIGHT, None, -1, False) for t, off in fine}
+    came_in_22m = [(-1.65, -2.52), (-1.6, -2.47), (-1.55, -2.48), (-1.5, -2.58), (-1.45, -2.39), (-1.4, -2.33), (-1.35, -2.35), (-1.3, -2.35),
+                   (-1.25, -2.37), (-1.2, -2.4), (-1.15, -2.43), (-1.1, -2.34), (-1.05, -2.42), (-0.85, -2.42), (-0.8, -2.12), (-0.75, -2.06),
+                   (-0.7, -2.13), (-0.65, -2.13), (-0.6, -2.06), (-0.55, -1.91), (-0.5, -2.01), (-0.45, -2.14), (-0.4, -2.08), (-0.35, -2.1),
+                   (-0.3, -2.04), (-0.25, -2.0), (-0.2, -1.99), (-0.15, -1.67), (-0.05, -1.67), (0.0, -1.63)]
+    came_in_31m = [(-1.45, -3.76), (-1.4, -3.78), (-1.35, -3.74), (-1.3, -3.74), (-1.25, -3.64), (-1.2, -3.7), (-1.15, -3.68), (-1.1, -3.79),
+                   (-1.05, -3.6), (-1.0, -3.7), (-0.95, -3.73), (-0.9, -3.67), (-0.85, -3.65), (-0.79, -3.59), (-0.75, -3.56), (-0.7, -3.5),
+                   (-0.65, -3.38), (-0.6, -3.36), (-0.55, -3.32), (-0.5, -3.29), (-0.45, -3.13), (-0.4, -3.15), (-0.35, -3.04), (-0.3, -3.02),
+                   (-0.25, -2.93), (-0.2, -2.93), (-0.15, -2.96), (-0.1, -2.86), (-0.05, -2.79), (0.0, -2.75)]
+    # passing a slower car in the next lane, 16 m ahead: the reading swings back and forth by a quarter of a metre, the car stays where it is
+    stayed_16m = [(-1.45, -2.58), (-1.4, -2.69), (-1.35, -2.74), (-1.3, -2.87), (-1.25, -2.99), (-1.2, -2.77), (-1.15, -2.6), (-1.1, -2.57),
+                  (-1.05, -2.53), (-1.0, -2.59), (-0.95, -2.51), (-0.9, -2.54), (-0.85, -2.48), (-0.8, -2.69), (-0.75, -2.76), (-0.7, -2.91),
+                  (-0.65, -3.03), (-0.6, -2.71), (-0.55, -2.6), (-0.5, -2.58), (-0.45, -2.69), (-0.4, -2.7), (-0.35, -2.63), (-0.3, -2.62),
+                  (-0.25, -2.56), (-0.2, -2.44), (-0.15, -2.39), (-0.1, -2.42), (-0.05, -2.48), (0.0, -2.4)]
+    assert replay(came_in_22m, 22.1, 13.0, 15.1) == {NONE, RIGHT}
+    assert replay(came_in_31m, 31.5, 10.8, 9.3) == {NONE, RIGHT}
+    assert replay(stayed_16m, 16.0, 8.75, 2.8) == {NONE}
+
+  def test_reading_that_swings_back_and_forth(self):
+    # +-0.3 m at 1.6 Hz around 2.6 m: every swing towards us looks like a move of 0.6 m at more than 1 m/s.
+    # The first swing cannot be told from a car starting to come over; after that it has been this close before, so no more alerts
+    swing = lambda t: [(7, 12.0, 2.6 + 0.3 * math.sin(2 * math.pi * 1.6 * t), 0.0, 10.0, True)]
+    assert {s for t, s in run(swing, 12.0) if t > 1.5} == {NONE}
+
   def test_radar_renumbering_keeps_the_history(self):
     # the radar gives the same car a new number in the middle of its move, and now measures a point 0.1 m further out
     def scene(t):

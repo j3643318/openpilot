@@ -3,11 +3,11 @@
 整頁是純文字，方便在手機上全選複製。
 """
 import json
-import time
 
 from cereal import car, log
 from openpilot.common.params import Params
-from openpilot.selfdrive.controls.lib.cut_in_recorder import read_events, read_status, log_path
+from openpilot.selfdrive.controls.lib.cut_in_monitor import R_AWAY_DIST, R_AWAY_V, max_dist
+from openpilot.selfdrive.controls.lib.cut_in_recorder import SIDE_MIN_EGO, now_str, read_events, read_status, log_path
 
 
 def _settings(params) -> list[str]:
@@ -45,9 +45,14 @@ def _learned(params) -> list[str]:
   except Exception as e:
     out.append(f"原廠設定: 讀不到 ({type(e).__name__})")
   try:
-    raw = params.get("LiveParameters")
+    raw = params.get("LiveParametersV2")   # 0.10 起改存這一個 (舊的 LiveParameters 會被系統刪掉)
+    old = None if raw else params.get("LiveParameters")
     if raw:
-      d = raw if isinstance(raw, dict) else json.loads(raw)
+      with log.Event.from_bytes(raw) as m:
+        d = m.liveParameters
+        out.append(f"轉向參數: 轉向比 {d.steerRatio:.2f}  抓地係數 {d.stiffnessFactor:.2f}  方向盤中心偏移 {d.angleOffsetAverageDeg:.2f} 度")
+    elif old:
+      d = old if isinstance(old, dict) else json.loads(old)
       out.append(f"轉向參數: 轉向比 {d['steerRatio']:.2f}  抓地係數 {d['stiffnessFactor']:.2f}  方向盤中心偏移 {d['angleOffsetAverageDeg']:.2f} 度")
     else:
       out.append("轉向參數: 還沒有資料")
@@ -59,7 +64,7 @@ def _learned(params) -> list[str]:
       with log.Event.from_bytes(raw) as m:
         t = m.liveTorqueParameters
         out.append(f"方向盤扭力: {'已採用' if t.liveValid else '資料還不夠，尚未採用'}  扭力係數 {t.latAccelFactorFiltered:.3f}  摩擦 {t.frictionCoefficientFiltered:.3f}"
-                   f"  已收集 {t.totalBucketPoints:.0f} 筆 (需要 4000)  這台車有使用學習值: {'是' if t.useParams else '否'}")
+                   f"  已收集 {t.totalBucketPoints:.0f} 筆 (需要 4000，時速 54 以上、系統在轉方向盤時才會收集)  這台車有使用學習值: {'是' if t.useParams else '否'}")
     else:
       out.append("方向盤扭力: 還沒有資料")
   except Exception as e:
@@ -69,7 +74,7 @@ def _learned(params) -> list[str]:
     if raw:
       with log.Event.from_bytes(raw) as m:
         d = m.liveDelay
-        out.append(f"轉向延遲: 狀態 {d.status}  採用值 {d.lateralDelay:.3f} 秒  估計值 {d.lateralDelayEstimate:.3f} 秒  有效段數 {d.validBlocks}")
+        out.append(f"轉向延遲: 狀態 {d.status}  採用值 {d.lateralDelay:.3f} 秒  估計值 {d.lateralDelayEstimate:.3f} 秒  有效段數 {d.validBlocks} (時速 80 以上才會估計)")
     else:
       out.append("轉向延遲: 還沒有資料")
   except Exception as e:
@@ -97,6 +102,21 @@ def _radar_status(path: str | None) -> list[str]:
           f"  開機後提醒 {st.get('alerts', 0)} 次 (雷達 {st.get('radar_alerts', 0)} 次)"]
 
 
+def _out_of_range(e: dict) -> str:
+  """「雷達看到實際切入」這一筆如果本來就不在提醒範圍，回傳原因；在範圍內回傳空字串。舊記錄沒有這個欄位，所以每次用記錄裡的數字重算"""
+  try:
+    v_ego, d, v_lead = float(e.get("kph", 0)) / 3.6, float(e.get("d", 0)), float(e.get("v", 0))
+  except (TypeError, ValueError):
+    return ""
+  if v_ego < SIDE_MIN_EGO:
+    return "車速太低"
+  if d >= max_dist(v_ego):
+    return "太遠"
+  if v_lead - v_ego > R_AWAY_V and d > R_AWAY_DIST:
+    return "對方比我快，正在拉開"
+  return ""
+
+
 def _event_line(i: int, e: dict) -> str:
   cfg = e.get("cfg", {})
   kind = e.get("type")
@@ -116,6 +136,7 @@ def _event_line(i: int, e: dict) -> str:
     side = "左" if e.get("side") == "L" else "右"
     return (f"#{i} {e.get('ts', '')} 雷達看到實際切入 {side} {e.get('kph')}km/h 目標{e.get('id')} 前方{e.get('d')}m "
             f"{e.get('dt')}秒前還在離中心{abs(e.get('from', 0))}m 當時有提醒:{'有' if e.get('alerted') else '沒有'}"
+            f"{' (不在提醒範圍: ' + _out_of_range(e) + ')' if _out_of_range(e) else ''}"
             f"{' (自己有打方向燈)' if e.get('blinker') else ''}")
   if kind == "new_lead_no_alert":
     ld, pv = e.get("lead", [0, 0, 0]), e.get("prev", [0, 0, 0])
@@ -131,17 +152,20 @@ def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> st
   cut = [e for e in events if e.get("type") == "cut_in"]
   by_radar = sum(1 for e in cut if e.get("src") == "r")
   hit = sum(1 for e in cut if e.get("became_lead"))
-  real = [e for e in events if e.get("type") == "side_lead" and not e.get("blinker")]
+  real_all = [e for e in events if e.get("type") == "side_lead" and not e.get("blinker")]
+  real = [e for e in real_all if not _out_of_range(e)]
   real_alerted = sum(1 for e in real if e.get("alerted"))
   miss = sum(1 for e in events if e.get("type") == "new_lead_no_alert" and not e.get("blinker"))
-  lines = ["T.O.P 記錄  " + time.strftime("%Y-%m-%d %H:%M:%S"), "(全選複製這一頁的文字貼給 Claude 就可以；資料多的時候請改用「下載 T.O.P 記錄檔」)",
+  lines = ["T.O.P 記錄  " + now_str() + " (台灣時間)", "(全選複製這一頁的文字貼給 Claude 就可以；資料多的時候請改用「下載 T.O.P 記錄檔」)",
            "", "== 設定 =="]
   lines += _settings(params)
   lines += _radar_status(path)
   lines += ["", "== 系統學到的數值 =="] + _learned(params)
   lines += ["", f"== 切入記錄 (最近 {len(events)} 筆) ==",
             f"切入提醒 {len(cut)} 次 (雷達 {by_radar} 次、鏡頭 {len(cut) - by_radar} 次)，其中之後真的成為前車 {hit} 次、沒有成為前車 {len(cut) - hit} 次",
-            f"雷達看到的實際切入 {len(real)} 次，其中有提醒 {real_alerted} 次、沒提醒 {len(real) - real_alerted} 次；鏡頭突然認出前車 (可能漏報) {miss} 次 (自己打方向燈時的不計)"]
+            f"提醒範圍內雷達看到的實際切入 {len(real)} 次，其中有提醒 {real_alerted} 次、沒提醒 {len(real) - real_alerted} 次；"
+            f"另有 {len(real_all) - len(real)} 次不在提醒範圍 (太遠、對方比我快正在拉開、或車速太低)；"
+            f"鏡頭突然認出前車 (可能漏報) {miss} 次 (自己打方向燈時的不計)"]
   lines += [_event_line(i + 1, e) for i, e in enumerate(events)] or ["(還沒有記錄)"]
   shown = events[-raw:] if raw > 0 else []
   lines += ["", f"== 原始資料 (最近 {len(shown)} 筆) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]
