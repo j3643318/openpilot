@@ -212,3 +212,32 @@ class TestCutInRecorder:
     assert drive(str(tmp_path / "a.jsonl"), 0.0, False) == []            # stopped car: nothing
     assert len(drive(str(tmp_path / "b.jsonl"), 10.0, False)) == 1       # moving car: listed
     assert len(drive(str(tmp_path / "c.jsonl"), 10.0, True)) == 1        # two points on it: listed once
+
+  def test_creeping_and_own_lead_wobble_are_not_listed_as_cut_ins(self, tmp_path):
+    # seen in a real drive: (a) rolling at walking pace, close readings jump sideways; (b) the sideways reading of the car we are
+    # already following, 40-60 m ahead, wanders past 1.5 m and back. Neither is a car coming over from the next lane.
+    def drive(path, v_ego, lead_from):
+      radar, m = RadarSideMonitor(), CutInMonitor()
+      r = CutInRecorder(path, threaded=False)
+      for i in range(int(12.0 / DT)):
+        t = i * DT
+        off = 2.0 if 3.0 <= t < 3.6 else 0.3
+        pts = [(7, 18.0, off, 0.0, v_ego, True)]
+        lead = RadarLead(7, 18.0)
+        lead.status = t >= lead_from
+        leads = [(0.9, 19.5, -0.3)] * 3
+        side = radar.update(t, v_ego, pts, STRAIGHT, None, -1, False)
+        m.update(t, v_ego, leads, side)
+        r.update(t, v_ego, leads, m, lead, False, CFG, {"n": 1, "ok": True, "path": True, "blinker": False, "cand": radar.cand,
+                                                        "hist": radar.hist, "pts": [(7, 18.0, radar.offs[7], v_ego)]})
+      return [e for e in read_events(path) if e["type"] == "side_lead"]
+    assert len(drive(str(tmp_path / "a.jsonl"), 10.0, 3.7)) == 1    # was beside us, then became our lead: listed
+    assert drive(str(tmp_path / "b.jsonl"), 2.0, 3.7) == []          # same thing at walking pace: not listed
+    assert drive(str(tmp_path / "c.jsonl"), 10.0, 0.0) == []         # it was our lead all along: not listed
+
+  def test_time_stamp_is_taiwan_time(self):
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    ts = datetime.strptime(rec.now_str(), "%Y-%m-%d %H:%M:%S")
+    assert abs((ts - now.replace(tzinfo=None)).total_seconds() - 8 * 3600) < 5
+

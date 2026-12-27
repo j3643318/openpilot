@@ -33,13 +33,17 @@ MAX_TIME = 6.0             # [s] 同一次提醒最長持續時間
 # ***** 雷達版可以微調的數值 *****
 # 第一版要等 1 秒才亮框，實車記錄顯示亮的時候對方離中心只剩 1.7~2.3 公尺。這一版改成「一有明顯的橫向移動就算」:
 # 比較對方現在的位置和 0.25~1.5 秒前的位置，往中間移動夠多、夠快就成立。
+# 1019 上路後的記錄: 7 次提醒有 5 次對方沒有進來。3 次是時速 60 以上、44 公尺外並行的車 (1.5 秒內讀數飄了 1 公尺，每秒 0.7 公尺)，
+# 1 次是近距離超過隔壁慢車時讀數來回晃。所以再加兩條: 每秒靠近的速度也按距離放大；讀數要一路往中間，不能是來回晃。
 R_ON_TIME = 0.1            # [s] 雷達版連續符合這麼久就成立 (鏡頭版是 ON_TIME)
 R_OFF_MIN = 0.8            # [m] 對方離我的行進路線中心至少這麼遠，才算「還在旁邊」
 R_OFF_MAX = 3.0            # [m] 離中心超過這個距離的先不看
 R_MOVE = 0.35              # [m] 往中間至少移動這麼多才算 (調低 = 更早提醒，但誤報變多)
 R_MOVE_DIST = 15.0         # [m] 超過這個距離，上面的門檻按距離等比例放大 (實測雷達的左右讀數越遠越抖)
 R_FAST_MOVE = 1.25         # 只觀察不到半秒就要成立的話，移動量要是 R_MOVE 的這麼多倍
-R_LAT_V = 0.35             # [m/s] 而且平均每秒至少靠近這麼多
+R_LAT_V = 0.35             # [m/s] 而且平均每秒至少靠近這麼多 (超過 R_MOVE_DIST 一樣按距離放大)
+R_STEADY = 0.25            # 半秒以前的每一筆位置，都要比現在更外面至少 R_MOVE 的這麼多倍: 來回晃的不算，要一路往中間靠才算
+R_STEADY_AGE = 0.5         # [s] 上面那一條看的是這麼久以前的位置
 R_PRED_T = 2.0             # [s] 照目前的速度，這麼久之後
 R_PRED_OFF = 1.5           # [m] 會靠到離中心這麼近，才提醒
 R_FAR_DIST = 25.0          # [m] 超過這個距離，至少要觀察半秒以上
@@ -198,7 +202,7 @@ def path_lateral(x: float, xs, ys) -> float | None:
   return y if math.isfinite(y) else None
 
 
-def sideways_move(h, off_now: float, min_move: float, min_lag: float) -> tuple[float, float] | None:
+def sideways_move(h, off_now: float, min_move: float, min_lag: float, min_rate: float = R_LAT_V) -> tuple[float, float] | None:
   """
   h: 這個目標最近的位置 [(時間, 離中心的左右距離)]，新的在後面。
   比較「最近幾筆的平均」和「R_LAGS 秒前那幾筆的平均」，回傳往中間移動得最快、而且移動量夠多的那一組 (移動量, 每秒速度)。
@@ -232,8 +236,14 @@ def sideways_move(h, off_now: float, min_move: float, min_lag: float) -> tuple[f
     move = sign * (sum(q[1] for q in old) / R_AVG_N - o_now)
     rate = move / dt
     need = min_move * (R_FAST_MOVE if lag < 0.5 else 1.0)
-    if move >= need and R_LAT_V <= rate <= R_MAX_LAT_V and (best is None or rate > best[1]):
+    if move >= need and min_rate <= rate <= R_MAX_LAT_V and (best is None or rate > best[1]):
       best = (move, rate)
+  if best is not None:
+    # 來回晃的讀數也會湊出一段「往中間」的移動: 半秒以前只要有一筆已經跟現在差不多近，就不算
+    t_old = recent[-1][0] - R_STEADY_AGE
+    older = [sign * q[1] for q in pts if q[0] < t_old]
+    if older and min(older) - sign * o_now < R_STEADY * min_move:
+      return None
   return best
 
 
@@ -319,7 +329,8 @@ class RadarSideMonitor:
           continue   # 就是目前的前車，或是切進前車更前面的車
         if not (R_OFF_MIN <= abs(off) <= R_OFF_MAX):
           continue
-        mv = sideways_move(h, off, R_MOVE * max(1.0, d / R_MOVE_DIST), 0.5 if d > R_FAR_DIST else 0.0)
+        far_k = max(1.0, d / R_MOVE_DIST)
+        mv = sideways_move(h, off, R_MOVE * far_k, 0.5 if d > R_FAR_DIST else 0.0, R_LAT_V * far_k)
         if mv is None:
           continue
         move, rate = mv

@@ -13,8 +13,8 @@ import json
 import os
 import queue
 import threading
-import time
 from collections import deque
+from datetime import datetime, timedelta, timezone
 
 from openpilot.system.hardware.hw import Paths
 from openpilot.selfdrive.controls.lib.cut_in_monitor import NONE, LEFT, LEAD_PROB, RADAR_TO_CAMERA, max_dist
@@ -37,7 +37,14 @@ SIDE_IN = 1.0              # [m] 離中心不到這麼遠而且是前車，算�
 SIDE_MIN_V = 1.5           # [m/s] 對方自己要在往前走才算 (停著的車、護欄不算)
 SIDE_DEDUP_T = 2.0         # [s] 這麼短的時間內、
 SIDE_DEDUP_D = 3.0         # [m] 距離差這麼少的第二筆視為同一台車 (雷達常在同一台車上追兩個點)，不重複記
-FINE_LEN = 30              # 事件裡附上對方最近這麼多筆 (每筆 0.05 秒) 的左右位置，用來看雷達讀數實際有多抖
+FINE_LEN = 36              # 事件裡附上對方最近這麼多筆 (每筆 0.05 秒) 的左右位置，用來看雷達讀數實際有多抖 (和雷達版判斷看的 1.8 秒一樣長)
+SIDE_MIN_EGO = 10 / 3.6    # [m/s] 自己慢於這個車速時不記「雷達看到實際切入」(起步、停車場裡近處的讀數亂跳)
+SIDE_OWN_LEAD_T = 10.0     # [s] 這段時間內本來就是正前方的前車、只是讀數晃到旁邊又回來的，不算切入
+LOCAL_TZ = timezone(timedelta(hours=8))   # 記錄上的時間一律用台灣時間 (1019 的系統時鐘是 UTC)
+
+
+def now_str() -> str:
+  return datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
 SIDE_WINDOW = 5.0          # [s] 這麼短的時間內從旁邊變成前車，才算切入
 LEAD_WAIT = 3.0            # [s] 雷達版提醒結束後，再等這麼久看對方有沒有成為前車
 STATUS_DT = 20.0           # [s] 每隔多久更新一次狀態檔
@@ -106,6 +113,7 @@ class CutInRecorder:
     self.buf: deque = deque(maxlen=HIST_LEN)
     self.last_hist_t = -1e9
     self.side_seen: dict[int, tuple[float, float]] = {}
+    self.own_lead: dict[int, float] = {}   # 每個雷達目標最後一次「在正前方當前車、而且沒有從旁邊進來的記錄」的時間
     self.last_side_id = -1
     self.last_side = (-1e9, 0.0)
     self.last_blinker_t = -1e9
@@ -145,7 +153,7 @@ class CutInRecorder:
         pass
 
   def _emit(self, d: dict) -> None:
-    d["ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    d["ts"] = now_str()
     self._put(self.path, json.dumps(d, ensure_ascii=False, separators=(",", ":")), True)
 
   def update(self, t: float, v_ego: float, leads, monitor, lead_one, substituted: bool, cfg: dict, radar: dict | None = None) -> None:
@@ -183,6 +191,7 @@ class CutInRecorder:
       self.prev_lead = None
       self.buf.clear()
       self.side_seen.clear()
+      self.own_lead.clear()
       if self.pending is not None:
         self._finish(self.pending[0], False)
         self.pending = None
@@ -209,7 +218,7 @@ class CutInRecorder:
     elif not (0 <= t - self.status_t < STATUS_DT):
       self.status_t = t
       self._put(self.status_file, json.dumps({
-        "ts": time.strftime("%Y-%m-%d %H:%M:%S"), "radar_now": int(radar.get("n", 0)), "radar_max": st["n_max"],
+        "ts": now_str(), "radar_now": int(radar.get("n", 0)), "radar_max": st["n_max"],
         "path_pct": round(100 * st["path"] / max(st["frames"], 1)), "radar_check_ok": bool(radar.get("ok", False)),
         "alerts": st["alerts"], "radar_alerts": st["radar_alerts"], "kph": round(kph)}, separators=(",", ":")), False)
       st["frames"] = st["path"] = st["n_max"] = 0
@@ -305,10 +314,13 @@ class CutInRecorder:
           seen[tid] = (t, off)
         else:
           seen.pop(tid, None)
+      elif tid == lead_id and abs(off) < SIDE_IN and tid not in seen:
+        self.own_lead[tid] = t
       elif tid == lead_id and tid != self.last_side_id and tid in seen and abs(off) < SIDE_IN and v_ego > 1.0:
         t_side, off_side = seen[tid]
         same_car = t - self.last_side[0] <= SIDE_DEDUP_T and abs(d - self.last_side[1]) <= SIDE_DEDUP_D
-        if t - t_side <= SIDE_WINDOW and v_lead >= SIDE_MIN_V and not same_car:
+        was_own_lead = t - self.own_lead.get(tid, -1e9) <= SIDE_OWN_LEAD_T
+        if t - t_side <= SIDE_WINDOW and v_lead >= SIDE_MIN_V and not same_car and not was_own_lead and v_ego >= SIDE_MIN_EGO:
           self.last_side_id = tid
           self.last_side = (t, d)
           ev2 = {"type": "side_lead", "side": "L" if off_side > 0 else "R", "kph": kph, "id": int(tid), "d": r1(d), "v": r1(v_lead),
@@ -321,6 +333,9 @@ class CutInRecorder:
     for tid in list(seen):
       if tid not in present:
         del seen[tid]
+    for tid in list(self.own_lead):
+      if tid not in present:
+        del self.own_lead[tid]
 
     # 對照用 2: 沒有提醒，鏡頭卻突然認出一台新的、較近的前車
     if side == NONE and self.prev_lead is not None and v_ego > 1.0:
