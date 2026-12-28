@@ -100,7 +100,7 @@ def video_to_gif(input_path, output_path, fps=1, duration=6): # not used right n
   print(f"GIF file created: {output_path}")
 
 def video_to_img(input_path, output_path, fps=1, duration=6):
-  if os.path.exists(output_path):
+  if os.path.exists(output_path) or not os.path.exists(input_path):
     return
   subprocess.run(['ffmpeg', '-y', '-i', input_path, '-ss', '5', '-vframes', '1', output_path])
   print(f"GIF file created: {output_path}")

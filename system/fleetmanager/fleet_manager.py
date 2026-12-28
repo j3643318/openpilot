@@ -21,8 +21,11 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
+import io
+import os
 import secrets
-from flask import Flask, render_template, Response, request, send_from_directory
+import threading
+from flask import Flask, render_template, Response, request, send_file, send_from_directory
 from openpilot.common.realtime import set_core_affinity
 import openpilot.system.fleetmanager.helpers as fleet
 from openpilot.system.hardware.hw import Paths
@@ -30,6 +33,7 @@ from openpilot.common.swaglog import cloudlog
 import traceback
 
 app = Flask(__name__)
+PREVIEW_LOCK = threading.Lock()
 
 @app.route("/")
 def home_page():
@@ -68,7 +72,9 @@ def fcamera(cameratype, segment):
   if not fleet.is_valid_segment(segment):
     return render_template("error.html", error="invalid segment")
   file_name = Paths.log_root() + "/" + segment + "/" + cameratype + (".ts" if cameratype == "qcamera" else ".hevc")
-  return Response(fleet.ffmpeg_mp4_wrap_process_builder(file_name).stdout.read(), status=200, mimetype='video/mp4')
+  data = fleet.ffmpeg_mp4_wrap_process_builder(file_name).stdout.read()
+  # iPhone (Safari) only plays a video when the server can send it in parts
+  return send_file(io.BytesIO(data), mimetype='video/mp4', conditional=True)
 
 
 @app.route("/footage/<route>")
@@ -94,14 +100,9 @@ def route(route):
 @app.route("/footage/")
 @app.route("/footage")
 def footage():
+  # the preview pictures are made when the browser asks for each one (find_previewgif), so the list opens right away
   route_paths = fleet.all_routes()
-  gifs = []
-  for route_path in route_paths:
-    input_path = Paths.log_root() + route_path + "--0/qcamera.ts"
-    output_path = Paths.log_root() + route_path + "--0/preview.gif"
-    fleet.video_to_img(input_path, output_path)
-    gif_path = route_path + "--0/preview.gif"
-    gifs.append(gif_path)
+  gifs = [route_path + "--0/preview.gif" for route_path in route_paths]
   zipped = zip(route_paths, gifs, strict=True)
   return render_template("footage.html", zipped=zipped)
 
@@ -126,8 +127,14 @@ def open_error_log(file_name):
 
 @app.route("/previewgif/<path:file_path>", methods=['GET'])
 def find_previewgif(file_path):
-  directory = "/data/media/0/realdata/"
-  return send_from_directory(directory, file_path, as_attachment=True)
+  directory = Paths.log_root()
+  segment = file_path.split("/")[0]
+  if file_path != segment + "/preview.gif" or not fleet.is_valid_segment(segment):
+    return Response("not found", status=404)
+  folder = os.path.join(directory, segment)
+  with PREVIEW_LOCK:   # one at a time, this also runs while driving
+    fleet.video_to_img(os.path.join(folder, "qcamera.ts"), os.path.join(folder, "preview.gif"))
+  return send_from_directory(directory, file_path)
 
 
 def main():
