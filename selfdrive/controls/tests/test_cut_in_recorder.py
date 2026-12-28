@@ -266,3 +266,17 @@ class TestCutInRecorder:
     assert drive(str(tmp_path / "b.jsonl"), 3.0, 3.1, False) == []        # two readings to the side only
     assert drive(str(tmp_path / "c.jsonl"), 3.0, 4.0, True) == []         # another point of the same car was in front all along
 
+
+def test_record_page_keeps_the_radar_data_of_missed_cut_ins():
+  from openpilot.selfdrive.controls.lib.cut_in_report import MISS_RAW, _pick_raw
+  def side(i, **kw):
+    return {"type": "side_lead", "n": i, "kph": 40.0, "d": 14.0, "v": 10.0, "alerted": False, "blinker": False, "hist": [i], **kw}
+  ev = [side(0), side(1, blinker=True), side(2, alerted=True), side(3, v=20.0), side(4, d=90.0)]
+  ev += [{"type": "cut_in", "n": 5 + i, "hist": [i]} for i in range(50)] + [{"type": "new_lead_no_alert", "n": 55, "hist": [1]}]
+  got = _pick_raw(ev, 40)
+  assert len(got) == 40 and [e["n"] for e in got] == sorted(e["n"] for e in got)
+  assert got[0]["n"] == 0 and all("hist" in e for e in got) and sum(e["type"] == "cut_in" for e in got) == 39
+  got = _pick_raw(ev, 200)
+  assert len(got) == len(ev) and {e["n"] for e in got if "hist" in e} == {0, *range(5, 55)}
+  assert sum("hist" in e for e in _pick_raw([side(i) for i in range(20)], 40)) == MISS_RAW
+  assert _pick_raw(ev, 0) == [] and len(_pick_raw(ev, 1)) == 1

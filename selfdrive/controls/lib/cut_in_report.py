@@ -162,15 +162,25 @@ def _event_line(i: int, e: dict) -> str:
   return f"#{i} {e.get('ts', '')} {kind}"
 
 
+MISS_RAW = 8   # 「在提醒範圍內卻沒提醒」的實際切入，最近這麼多筆連同事件前的雷達資料一起列
+
+
 def _pick_raw(events: list[dict], raw: int) -> list[dict]:
-  """原始資料優先列切入提醒 (查誤報要用的)，剩下的名額才給其他記錄；順序不變。其他記錄不附事件前的雷達資料，頁面才不會太長"""
+  """
+  原始資料優先列切入提醒 (查誤報) 和範圍內沒提醒到的實際切入 (查漏報)，這兩種附事件前的雷達資料；
+  剩下的名額才給其他記錄，不附雷達資料，頁面才不會太長。順序不變
+  """
   if raw <= 0:
     return []
-  idx = [i for i, e in enumerate(events) if e.get("type") == "cut_in"][-raw:]
-  rest = [i for i, e in enumerate(events) if e.get("type") != "cut_in"]
-  left = raw - len(idx)
-  idx += rest[-left:] if left > 0 else []
-  return [e if e.get("type") == "cut_in" else {k: v for k, v in e.items() if k != "hist"} for e in (events[i] for i in sorted(idx))]
+  miss = [i for i, e in enumerate(events) if e.get("type") == "side_lead" and not e.get("alerted") and not e.get("blinker") and not _out_of_range(e)]
+  full = set(miss[-min(MISS_RAW, raw):])
+  cut = [i for i, e in enumerate(events) if e.get("type") == "cut_in"]
+  left = raw - len(full)
+  full.update(cut[-left:] if left > 0 else [])
+  rest = [i for i, e in enumerate(events) if e.get("type") != "cut_in" and i not in full]
+  left = raw - len(full)
+  idx = full | set(rest[-left:] if left > 0 else [])
+  return [e if i in full else {k: v for k, v in e.items() if k != "hist"} for i, e in ((i, events[i]) for i in sorted(idx))]
 
 
 def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> str:
@@ -203,6 +213,6 @@ def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> st
             f"(有提醒 {sum(1 for e in t_real if e.get('alerted'))} 次、沒提醒 {sum(1 for e in t_real if not e.get('alerted'))} 次)"]
   lines += [_event_line(i + 1, e) for i, e in enumerate(events)] or ["(還沒有記錄)"]
   shown = _pick_raw(events, raw)
-  lines += ["", f"== 原始資料 ({len(shown)} 筆，切入提醒優先) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]
+  lines += ["", f"== 原始資料 ({len(shown)} 筆，切入提醒和漏報優先) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]
   lines += ["", "記錄檔: " + (path or log_path())]
   return "\n".join(lines) + "\n"
