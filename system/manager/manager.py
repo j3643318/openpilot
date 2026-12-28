@@ -11,7 +11,7 @@ import cereal.messaging as messaging
 import openpilot.system.sentry as sentry
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.text_window import TextWindow
-from openpilot.system.hardware import HARDWARE
+from openpilot.system.hardware import HARDWARE, TICI
 from openpilot.system.manager.helpers import unblock_stdout, write_onroad_params, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
@@ -124,9 +124,12 @@ def manager_thread() -> None:
     ignore.append("pandad")
   ignore += [x for x in os.getenv("BLOCK", "").split(",") if len(x) > 0]
 
-  # Jetson support: no driver camera and no drive logging on that hardware
+  # Jetson support: no driver camera and no drive logging on that hardware.
+  # A comma device has the video encoder, so it keeps recording the drive (the videos stay on the device, uploader is off).
   if params.get_bool("dp_jetson"):
-    ignore += ["dmonitoringmodeld", "dmonitoringd", "logmessaged", "loggerd", "tombstoned", "uploader"]
+    ignore += ["dmonitoringmodeld", "dmonitoringd", "logmessaged", "tombstoned", "uploader"]
+    if not TICI:
+      ignore.append("loggerd")
 
   if not params.get_bool("fleetmanager"):
     ignore += ["fleetmanager"]

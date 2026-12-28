@@ -1449,8 +1449,8 @@ Data</source>
         <translation>啟用 Jetson 支援</translation>
     </message>
     <message>
-        <source>Enable this option if you intend to run on Nvidia Jetson. It turns off driver monitoring, the driver camera light and drive logging. Reboot required.</source>
-        <translation>如果您打算在 Nvidia Jetson 上執行，請開啟這個選項。開啟後會關閉駕駛監控、駕駛鏡頭的紅外線燈和行車記錄。重新開機後生效。</translation>
+        <source>Enable this option if you intend to run on Nvidia Jetson. It turns off driver monitoring and the driver camera light. A comma device still records the drive, on other hardware recording is off. Reboot required.</source>
+        <translation>如果您打算在 Nvidia Jetson 上執行，請開啟這個選項。開啟後會關閉駕駛監控和駕駛鏡頭的紅外線燈。comma 裝置仍會錄下行車影像，其他硬體則不錄影。重新開機後生效。</translation>
     </message>
     <message>
         <source>TOP will display alerts but only play the most important warning sounds. This feature can be toggled while the car is on.</source>

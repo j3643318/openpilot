@@ -917,7 +917,7 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
 
   toggles.append(new ParamControl("dp_jetson",
                                   tr("Enable Jetson Support"),
-                                  tr("Enable this option if you intend to run on Nvidia Jetson. It turns off driver monitoring, the driver camera light and drive logging. Reboot required."),
+                                  tr("Enable this option if you intend to run on Nvidia Jetson. It turns off driver monitoring and the driver camera light. A comma device still records the drive, on other hardware recording is off. Reboot required."),
                                   "../assets/icons/road.png",
                                   this));
 
