@@ -134,7 +134,8 @@ class SelfdriveD(CruiseHelper):
     self.state_machine = StateMachine(self.alka)
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
-    self.ignored_processes = {'mapd', }
+    # not needed for driving: the offline map and the web page. Without them openpilot keeps working
+    self.ignored_processes = {'mapd', 'fleetmanager'}
     self.nn_alert_shown = False
 
     if self.dp_jetson:
@@ -348,7 +349,7 @@ class SelfdriveD(CruiseHelper):
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)
       self.not_running_prev = not_running
-    if self.sm.recv_frame['managerState'] and not_running:
+    if self.sm.recv_frame['managerState'] and (not_running - self.ignored_processes):
       self.events.add(EventName.processNotRunning)
     else:
       if not SIMULATION and not self.rk.lagging:

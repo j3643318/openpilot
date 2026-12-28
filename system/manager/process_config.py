@@ -60,8 +60,8 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
 def flask_ready_and_second_boot(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # Quick check if Flask is installed
-  flask_available = importlib.util.find_spec("flask") is not None
+  # Quick check if Flask is installed, with the packages it can't start without
+  flask_available = all(importlib.util.find_spec(m) is not None for m in ("flask", "jinja2", "markupsafe", "werkzeug"))
 
   if flask_available:
     # Flask exists - enable fleetmanager and set SecondBoot to True
