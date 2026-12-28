@@ -314,3 +314,22 @@ class TestMonitorWithRadar:
       v = rnd.uniform(0, 20)
       assert a.update(i * DT, v, leads) == b.update(i * DT, v, leads, NONE)
       assert (a.lead_idx, a.low_speed, a.sound) == (b.lead_idx, b.low_speed, b.sound)
+
+  def test_bus_with_two_radar_points(self):
+    # seen on the road beside coaches: the reflection slides along the body, so one point drifts towards us while the other stays
+    def coach(moving_with_it, sign=1.0, dv=0.0, dd=0.4, stop_at=2.3):
+      def scene(t):
+        a = max(3.5 - max(t - 2.0, 0.0) * 1.2, stop_at)
+        b = a - 0.2 if moving_with_it else 3.4
+        return [(7, 13.0, sign * a, 0.0, 10.0, True), (8, 13.0 + dd, sign * b, dv, 10.0 + dv, True)]
+      return scene
+    assert sides(run(coach(False), 8.0)) == {NONE}
+    assert sides(run(coach(False, sign=-1.0), 8.0)) == {NONE}
+    # the whole bus coming over: both points move, alert as before
+    assert sides(run(coach(True), 8.0)) == {NONE, LEFT}
+    assert abs(first(run(coach(True), 8.0)) - first(run(lambda t: coach(True)(t)[:1], 8.0))) < 0.11
+    # the other point is a different car (speed or distance differs): not held back
+    assert sides(run(coach(False, dv=3.0), 8.0)) == {NONE, LEFT}
+    assert sides(run(coach(False, dd=6.0), 8.0)) == {NONE, LEFT}
+    # it really is in our lane now: alert whatever the other point says
+    assert sides(run(coach(False, stop_at=0.5), 8.0)) == {NONE, LEFT}

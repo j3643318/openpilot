@@ -116,10 +116,10 @@ class TestFile:
     path = str(tmp_path / "s.json")
     for k in range(ds.MAX_DRIVES + 3):
       st = DriveStats(path, threaded=False)
-      st.d["start"] = f"2026-12-28 06:{k:02d}:00"
+      st.d["id"] = f"{k:02d}"
       drive(st, 65.0)
     drives = read_drives(path)
-    assert len(drives) == ds.MAX_DRIVES and drives[-1]["start"].endswith(f"{ds.MAX_DRIVES + 2:02d}:00")
+    assert len(drives) == ds.MAX_DRIVES and drives[-1]["id"] == f"{ds.MAX_DRIVES + 2:02d}"
     assert 1100 < drives[-1]["m"] < 1300                       # saved at 60 s of the 65 s
     st = DriveStats(path, threaded=False)
     drive(st, 10.0, v=lambda t: 2.0)                           # moving the car a few metres is not a drive
@@ -132,17 +132,47 @@ class TestFile:
     assert "還沒有資料" in report_lines(path)[0]
     for k in range(8):
       st = DriveStats(path, threaded=False, cfg={"NNFF": True, "平滑煞停": False})
-      st.d["start"] = f"2026-12-28 06:{k:02d}:00"
+      st.d["id"] = f"{k:02d}"
       v = lambda t: 20.0 if t < 100 else max(20.0 - 1.0 * (t - 100.0), 0.0)
       drive(st, 130.0, v=v, a=lambda t: -1.0 if 100 < t < 120 else 0.0, steer=lambda t: math.sin(t))
       st.save()
     out = report_lines(path)
     assert "Claude" in out[0] and out[1].startswith("欄位")
     rows = [json.loads(l) for l in out[2:]]                      # one drive per line, newest first, at most 6
-    assert [r["start"][-5:-3] for r in rows] == ["07", "06", "05", "04", "03", "02"]
+    assert [r["id"] for r in rows] == ["07", "06", "05", "04", "03", "02"]
     assert len(rows[0]["stops"]) == 1 and rows[0]["cfg"] == {"NNFF": True, "平滑煞停": False} and rows[0]["lat"][2]["rev"] > 0
     # a broken file must not break the page
     open(path, "w").write('{"drives":[{"start":"x"}]}')
     assert json.loads(report_lines(path)[2]) == {"start": "x"}
     open(path, "w").write('not json')
     assert "還沒有資料" in report_lines(path)[0]
+
+
+class TestTracking:
+  def test_ratio_of_achieved_to_asked(self, tmp_path):
+    st = new(tmp_path)
+    for i in range(int(60 / DT)):
+      t = i * DT
+      want, was = 1.0 * math.sin(t / 2), 1.0 * math.sin((t - 0.3) / 2)
+      st.update(t, 22.0, 0.0, 0.0, False, False, False, True, False, True, None, (want, 0.8 * was, 0.3, t > 50))
+    s = st.d["lat"][2]
+    assert abs(s["tr_da"] / s["tr_dd"] - 0.8) < 0.01 and s["tr_n"] > 700 and abs(s["sat"] - 10.0) < 0.2
+    n = s["tr_n"]
+    for i in range(200):   # driver steering: not compared
+      st.update(60 + i * DT, 22.0, 0.0, 0.0, True, False, False, True, False, True, None, (1.0, 0.2, 0.3, False))
+    assert s["tr_n"] == n
+
+  def test_two_boots_with_the_same_wrong_clock_are_two_drives(self, tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "now_str", lambda: "2025-07-02 22:05:22")
+    for _ in range(2):
+      st = new(tmp_path)
+      drive(st, 65.0)
+    drives = read_drives(str(tmp_path / "s.json"))
+    assert len(drives) == 2 and not drives[0]["start"].startswith("2025-07-02 22:05:22")
+
+  def test_settings_changed_on_the_way(self, tmp_path):
+    cfg = {"NNFF": True}
+    st = DriveStats(str(tmp_path / "s.json"), threaded=False, cfg=cfg, cfg_fn=lambda: dict(cfg))
+    cfg["NNFF"] = False
+    drive(st, 65.0)
+    assert read_drives(str(tmp_path / "s.json"))[-1]["cfg"] == {"NNFF": False}

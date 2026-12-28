@@ -44,6 +44,11 @@ R_FAST_MOVE = 1.25         # 只觀察不到半秒就要成立的話，移動量
 R_LAT_V = 0.35             # [m/s] 而且平均每秒至少靠近這麼多 (超過 R_MOVE_DIST 一樣按距離放大)
 R_STEADY = 0.25            # 半秒以前的每一筆位置，都要比現在更外面至少 R_MOVE 的這麼多倍: 來回晃的不算，要一路往中間靠才算
 R_STEADY_AGE = 0.5         # [s] 上面那一條看的是這麼久以前的位置
+R_SIB_D = 3.0              # [m] 大車 (遊覽車、貨車) 身上常有兩個以上的雷達點。旁邊前後差這麼多、
+R_SIB_OFF = 1.0            # [m] 左右差這麼多、
+R_SIB_V = 1.0              # [m/s] 速度也一樣的另一個點，視為同一台車
+R_SIB_MOVE = 0.4           # 同一台車的另一個點，同一段時間沒有跟著往中間移動到這個比例: 是反射點在車身上滑動，不是車子靠過來
+R_SIB_IN = 1.6             # [m] 但已經離中心這麼近 (真的壓進來了) 就不管上面這條，照樣提醒
 R_PRED_T = 2.0             # [s] 照目前的速度，這麼久之後
 R_PRED_OFF = 1.5           # [m] 會靠到離中心這麼近，才提醒
 R_FAR_DIST = 25.0          # [m] 超過這個距離，至少要觀察半秒以上
@@ -247,6 +252,12 @@ def sideways_move(h, off_now: float, min_move: float, min_lag: float, min_rate: 
   return best
 
 
+def _mean_at(h, t: float) -> float | None:
+  """h 裡在時間 t 前後 0.12 秒內的平均左右位置；那個時候還沒有資料就回傳 None"""
+  v = [o for ht, o in h if abs(ht - t) <= 0.12]
+  return sum(v) / len(v) if v else None
+
+
 class RadarSideMonitor:
   """雷達版切入判斷。位置一律用「相對於自己行進路線中心」的左右距離 (左為正)，所以彎道上隔壁車道的車不會被當成切入"""
 
@@ -275,6 +286,26 @@ class RadarSideMonitor:
     taken.add(best[1])
     return deque((ht, ho + best[2]) for ht, ho in self.hist[best[1]])
 
+  def _same_car_stayed(self, tid: int, t: float, move: float, rate: float, seen: dict) -> bool:
+    """同一台車身上的另一個雷達點，在同一段時間裡是不是留在原地 (代表車子沒有真的靠過來)"""
+    _, d, off, v = seen[tid]
+    if abs(off) < R_SIB_IN:
+      return False
+    sign = 1.0 if off > 0 else -1.0
+    t_old = t - 0.1 - move / rate
+    was = _mean_at(self.hist[tid], t_old)
+    if was is None:
+      return False
+    for sid, (_, sd, soff, sv) in seen.items():
+      if sid == tid or soff * sign <= 0 or abs(sd - d) > R_SIB_D or abs(sv - v) > R_SIB_V:
+        continue
+      s_was, s_now = _mean_at(self.hist[sid], t_old), _mean_at(self.hist[sid], t - 0.1)
+      if s_was is None or s_now is None or abs(s_was - was) > R_SIB_OFF:
+        continue
+      if sign * (s_was - s_now) < R_SIB_MOVE * move:
+        return True
+    return False
+
   def update(self, t: float, v_ego: float, pts, path, lead_d: float | None, lead_id: int, blinker: bool) -> int:
     """
     pts: 雷達目標 [(編號, 前方距離, 左右位置(左為正), 相對速度, 對方速度, 是否為實測)]
@@ -296,6 +327,7 @@ class RadarSideMonitor:
     taken: set = set()
     present = {q[0] for q in pts}
     best = None
+    found = []
     if path is not None:
       xs, ys = path
       for tid, d, y, v_rel, v_lead, measured in pts:
@@ -336,8 +368,10 @@ class RadarSideMonitor:
         move, rate = mv
         if abs(off) - rate * R_PRED_T > R_PRED_OFF:
           continue
-        if best is None or d < best[1]:
-          best = (tid, d, off, rate, move)
+        found.append((tid, d, off, rate, move))
+      for c in found:   # 等這一筆所有雷達點都看過，才比對同一台車的其他點
+        if (best is None or c[1] < best[1]) and not self._same_car_stayed(c[0], t, c[4], c[3], seen):
+          best = c
 
     for tid in list(self.hist):
       if tid not in offs and (tid not in self.last or t - self.last[tid][0] > R_HANDOVER_T):

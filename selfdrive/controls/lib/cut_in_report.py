@@ -162,6 +162,17 @@ def _event_line(i: int, e: dict) -> str:
   return f"#{i} {e.get('ts', '')} {kind}"
 
 
+def _pick_raw(events: list[dict], raw: int) -> list[dict]:
+  """原始資料優先列切入提醒 (查誤報要用的)，剩下的名額才給其他記錄；順序不變。其他記錄不附事件前的雷達資料，頁面才不會太長"""
+  if raw <= 0:
+    return []
+  idx = [i for i, e in enumerate(events) if e.get("type") == "cut_in"][-raw:]
+  rest = [i for i, e in enumerate(events) if e.get("type") != "cut_in"]
+  left = raw - len(idx)
+  idx += rest[-left:] if left > 0 else []
+  return [e if e.get("type") == "cut_in" else {k: v for k, v in e.items() if k != "hist"} for e in (events[i] for i in sorted(idx))]
+
+
 def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> str:
   """raw: 原始資料列最近幾筆 (每筆含事件前幾秒的資料，比較長)。網頁上少列一點，下載檔列多一點"""
   params = Params()
@@ -191,7 +202,7 @@ def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> st
             f"沒有 {sum(1 for e in t_cut if not e.get('became_lead'))} 次)；範圍內實際切入 {len(t_real)} 次 "
             f"(有提醒 {sum(1 for e in t_real if e.get('alerted'))} 次、沒提醒 {sum(1 for e in t_real if not e.get('alerted'))} 次)"]
   lines += [_event_line(i + 1, e) for i, e in enumerate(events)] or ["(還沒有記錄)"]
-  shown = events[-raw:] if raw > 0 else []
-  lines += ["", f"== 原始資料 (最近 {len(shown)} 筆) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]
+  shown = _pick_raw(events, raw)
+  lines += ["", f"== 原始資料 ({len(shown)} 筆，切入提醒優先) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]
   lines += ["", "記錄檔: " + (path or log_path())]
   return "\n".join(lines) + "\n"

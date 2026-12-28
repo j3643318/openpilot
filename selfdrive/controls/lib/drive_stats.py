@@ -25,8 +25,9 @@ import os
 import queue
 import threading
 from collections import deque
+from datetime import datetime, timedelta
 
-from openpilot.selfdrive.controls.lib.cut_in_recorder import log_path, now_str
+from openpilot.selfdrive.controls.lib.cut_in_recorder import LOCAL_TZ, log_path, now_str
 
 BANDS_KPH = (40.0, 70.0)             # 車速分三段: 40 以下、40~70、70 以上
 BAND_NAMES = ("40以下", "40到70", "70以上")
@@ -43,6 +44,9 @@ LANE_SLOW_TAU = 8.0                  # [s] 車道內位置的慢速平均；「�
 STEER_GAP_DEG = 0.5                  # [度] 方向盤反向轉超過這麼多才算一次來回
 LAT_JERK_TAU = 0.3                   # [s]
 LAT_JERK_HIGH = 1.0                  # [m/s3] 橫向頓挫超過這個的時間另外計
+
+TRACK_MIN = 0.3                      # [m/s2] 系統要求的橫向加速度大於這個 (真的在轉彎) 才比較「要求」和「實際」
+TRACK_DELAY = 6                      # 實際反應和這麼多筆以前 (0.3 秒) 的要求比，扣掉轉向延遲
 
 LONG_SETTLE = 1.0                    # [s] 駕駛放開油門之後，等這麼久才開始算
 ACCEL_EDGES = (-2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5)   # [m/s2] 加減速分佈的分界
@@ -107,7 +111,8 @@ class Reversals:
 
 def _lat_band() -> dict:
   return {"t": 0.0, "m": 0.0, "st_t": 0.0, "rev": 0, "ln_n": 0, "ln_s": 0.0, "ln_ss": 0.0, "ln_dd": 0.0,
-          "jk_n": 0, "jk_ss": 0.0, "jk_hi": 0.0}
+          "jk_n": 0, "jk_ss": 0.0, "jk_hi": 0.0,
+          "tr_n": 0, "tr_dd": 0.0, "tr_da": 0.0, "tr_ee": 0.0, "tr_out": 0.0, "sat": 0.0}
 
 
 def _long_band() -> dict:
@@ -116,13 +121,15 @@ def _long_band() -> dict:
 
 class DriveStats:
   def __init__(self, path: str | None = None, threaded: bool = True, steer_ratio: float = 15.0, wheelbase: float = 2.7,
-               cfg: dict | None = None):
+               cfg: dict | None = None, cfg_fn=None):
     self.path = path or stats_path()
     self.sr_l = max(steer_ratio, 5.0) * max(wheelbase, 1.0)
     self.cfg = dict(cfg or {})
+    self.cfg_fn = cfg_fn         # 每次存檔時重讀設定 (路上改的也記得到)
+    self.des_hist: deque = deque(maxlen=TRACK_DELAY + 1)
     self.t_prev: float | None = None
     self.t_save = 0.0
-    self.d: dict = {"start": now_str(), "end": "", "t": 0.0, "m": 0.0, "vmax": 0.0, "lat_t": 0.0, "long_t": 0.0,
+    self.d: dict = {"id": os.urandom(4).hex(), "start": now_str(), "end": "", "t": 0.0, "m": 0.0, "vmax": 0.0, "lat_t": 0.0, "long_t": 0.0,
                     "steer_fix": 0, "gas_ovr": 0, "brake_ovr": 0, "hard_brake": 0, "a_min": 0.0, "stops": [],
                     "lat": [_lat_band() for _ in BAND_NAMES], "long": [_long_band() for _ in BAND_NAMES], "cfg": self.cfg}
     # 方向盤
@@ -161,7 +168,7 @@ class DriveStats:
 
   def _store(self, snap: dict) -> None:
     # 讀舊檔、換掉這一趟、寫回去。都在另一條執行緒做，不佔用雷達程序的時間
-    drives = [x for x in read_drives(self.path) if x.get("start") != snap["start"]]
+    drives = [x for x in read_drives(self.path) if x.get("id") != snap["id"]]
     drives.append(snap)
     text = json.dumps({"drives": drives[-MAX_DRIVES:]}, ensure_ascii=False, separators=(",", ":"))
     tmp = self.path + ".tmp"
@@ -178,8 +185,15 @@ class DriveStats:
       if isinstance(x, dict):
         return {k: short(v) for k, v in x.items()}
       return x
+    if self.cfg_fn is not None:
+      try:
+        self.d["cfg"] = self.cfg_fn()
+      except Exception:
+        pass
     d = short(self.d)
     d["end"] = now_str()
+    # 剛開機時系統時鐘還沒校正，所以開始時間用「現在減掉已經開的時間」回推
+    d["start"] = (datetime.now(LOCAL_TZ) - timedelta(seconds=self.d["t"])).strftime("%Y-%m-%d %H:%M:%S")
     return d
 
   def save(self) -> None:
@@ -196,7 +210,9 @@ class DriveStats:
 
   # ---- 每一筆 ----
   def update(self, t: float, v: float, a: float, steer_deg: float, steer_pressed: bool, gas: bool, brake: bool,
-             cruise_on: bool, blinker: bool, lat_active: bool, lane: tuple[float, float, float, float] | None) -> None:
+             cruise_on: bool, blinker: bool, lat_active: bool, lane: tuple[float, float, float, float] | None,
+             track: tuple[float, float, float, bool] | None = None) -> None:
+    """track: 轉向控制器的 (要求的橫向加速度, 實際的橫向加速度, 輸出扭力 -1~1, 是否已到上限)"""
     dt = 0.05 if self.t_prev is None else min(max(t - self.t_prev, 0.0), 0.2)
     self.t_prev = t
     d = self.d
@@ -206,6 +222,7 @@ class DriveStats:
     d["vmax"] = max(d["vmax"], v * 3.6)
 
     self._lateral(t, dt, b, v, steer_deg, steer_pressed, blinker, lat_active, lane)
+    self._tracking(t, dt, b, track)
     self._longitudinal(t, dt, b, v, a, gas, brake, cruise_on)
 
     if t - self.t_save >= SAVE_EVERY:
@@ -266,6 +283,25 @@ class DriveStats:
         s["ln_dd"] += (pos - self.lane_slow) ** 2
       else:
         self.lane_slow = None
+
+  def _tracking(self, t, dt, b, track) -> None:
+    # 轉彎時車子有沒有轉到系統要求的程度: tr_da / tr_dd 是「實際 / 要求」的比例 (1 = 剛好，小於 1 = 轉不夠)
+    if track is None or t - self.lat_block_t < LAT_SETTLE or not all(math.isfinite(x) for x in track[:3]):
+      self.des_hist.clear()
+      return
+    desired, actual, out, sat = track
+    self.des_hist.append(desired)
+    s = self.d["lat"][b]
+    if sat:
+      s["sat"] += dt
+    if len(self.des_hist) <= TRACK_DELAY or abs(self.des_hist[0]) < TRACK_MIN:
+      return
+    want = self.des_hist[0]
+    s["tr_n"] += 1
+    s["tr_dd"] += want * want
+    s["tr_da"] += want * actual
+    s["tr_ee"] += (want - actual) ** 2
+    s["tr_out"] += abs(out)
 
   def _longitudinal(self, t, dt, b, v, a, gas, brake, cruise_on) -> None:
     d = self.d
@@ -330,7 +366,8 @@ class DriveStats:
 LEGEND = ("欄位: t 秒、m 公尺、vmax km/h、lat_t 系統轉方向盤秒數、long_t 系統控制油門煞車秒數、steer_fix 駕駛出手修正方向盤次數、"
           "gas_ovr/brake_ovr 駕駛踩油門/煞車介入次數、hard_brake 減速超過 2.0 次數、a_min 最大減速、stops 每次停車 [停住前1秒平均減速, 前2秒最大減速]；"
           "lat/long 各三段車速 (40以下、40到70、70以上)。lat: t/m 有效秒數/公尺、st_t 直線秒數、rev 直線時方向盤來回次數 (0.5 度)、"
-          "ln_n/ln_s/ln_ss/ln_dd 車道內位置 (正=偏右) 的筆數/總和/平方和/減掉 8 秒平均後的平方和、jk_n/jk_ss/jk_hi 橫向頓挫筆數/平方和/超過 1.0 的秒數。"
+          "ln_n/ln_s/ln_ss/ln_dd 車道內位置 (正=偏右) 的筆數/總和/平方和/減掉 8 秒平均後的平方和、jk_n/jk_ss/jk_hi 橫向頓挫筆數/平方和/超過 1.0 的秒數、"
+          "tr_* 轉彎時 (要求 >0.3) 筆數/要求平方和/要求x實際和/誤差平方和/輸出扭力絕對值和 (tr_da/tr_dd = 實際轉到要求的幾成)、sat 扭力到上限的秒數。"
           "long: hist 加速度落在各區間的秒數 (分界 " + ",".join(f"{e:g}" for e in ACCEL_EDGES) + ")、jk_* 頓挫 (jk_hi 超過 2.0 的秒數)、rev 加減速來回次數 (0.4)")
 
 

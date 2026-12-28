@@ -260,9 +260,14 @@ class RadarD:
       lane = None
       if len(md.laneLines) >= 3 and len(md.laneLineProbs) >= 3 and len(md.laneLines[1].y) and len(md.laneLines[2].y):
         lane = (float(md.laneLines[1].y[0]), float(md.laneLines[2].y[0]), float(md.laneLineProbs[1]), float(md.laneLineProbs[2]))
+      track = None
+      if self.stats_sm.seen['controlsState'] and self.stats_sm['controlsState'].lateralControlState.which() == 'torqueState':
+        ts = self.stats_sm['controlsState'].lateralControlState.torqueState
+        if ts.active:
+          track = (float(ts.desiredLateralAccel), float(ts.actualLateralAccel), float(ts.output), bool(ts.saturated))
       self.drive_stats.update(self.current_time, float(cs.vEgo), float(cs.aEgo), float(cs.steeringAngleDeg), bool(cs.steeringPressed),
                               bool(cs.gasPressed), bool(cs.brakePressed), bool(cs.cruiseState.enabled),
-                              bool(cs.leftBlinker or cs.rightBlinker), bool(self.stats_sm['carControl'].latActive), lane)
+                              bool(cs.leftBlinker or cs.rightBlinker), bool(self.stats_sm['carControl'].latActive), lane, track)
     except Exception:
       cloudlog.exception("T.O.P drive stats failed, switched off for this drive")
       self.drive_stats = None
@@ -411,10 +416,13 @@ def main() -> None:
   RD = RadarD(CP.radarDelay)
   try:
     params = Params()
-    RD.drive_stats = DriveStats(steer_ratio=CP.steerRatio, wheelbase=CP.wheelbase,
-                                cfg={"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"),
-                                     "實驗模式": params.get_bool("ExperimentalMode")})
-    RD.stats_sm = messaging.SubMaster(['carControl'])
+
+    def stats_cfg() -> dict:
+      return {"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"), "實驗模式": params.get_bool("ExperimentalMode"),
+              "加速模式": {0: "Sport", 1: "普通", 2: "Eco", 3: "預設"}.get(params.get("AccelPersonality"), "預設"),
+              "跟車距離": {0: "1格", 1: "2格", 2: "3格"}.get(params.get("LongitudinalPersonality"), "?")}
+    RD.drive_stats = DriveStats(steer_ratio=CP.steerRatio, wheelbase=CP.wheelbase, cfg=stats_cfg(), cfg_fn=stats_cfg)
+    RD.stats_sm = messaging.SubMaster(['carControl', 'controlsState'])
   except Exception:
     cloudlog.exception("T.O.P drive stats could not start")
     RD.drive_stats = None
