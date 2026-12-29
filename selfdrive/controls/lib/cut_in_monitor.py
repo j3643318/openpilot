@@ -55,6 +55,8 @@ R_FAR_DIST = 25.0          # [m] 超過這個距離，至少要觀察半秒以�
 R_MIN_V_LEAD = 1.5         # [m/s] 對方自己往前的速度至少這麼多 (排除護欄、路邊停的車、對向車)
 R_AWAY_V = 2.5             # [m/s] 對方比我快這麼多、
 R_AWAY_DIST = 12.0         # [m] 而且在這個距離以外: 正在拉開，不提醒
+R_LEAD_FROM = 1.5          # [m] 對方貼得很近切進來時，鏡頭常常在它還沒到正前方就先認它當前車。最近 1.8 秒內它離中心曾經有這麼遠
+R_LEAD_DIST = 12.0         # [m] 而且就在這個距離以內: 是剛從旁邊進來的前車，照樣提醒
 R_BLINKER_HOLD = 2.0       # [s] 自己打方向燈時，以及關掉後這麼久之內，雷達版不判斷 (自己在變換車道)
 
 # ***** 一般不用動 *****
@@ -358,7 +360,11 @@ class RadarSideMonitor:
         if v_rel > R_AWAY_V and d > R_AWAY_DIST:
           continue
         if tid == lead_id or (lead_d is not None and d > lead_d - SAME_CAR_DX):
-          continue   # 就是目前的前車，或是切進前車更前面的車
+          # 就是目前的前車，或是切進前車更前面的車: 不用提醒。
+          # 例外: 前車就是它 (雷達編號相同，或只有鏡頭認得、距離對得上)，而且它剛剛還在旁邊
+          is_lead = tid == lead_id or (lead_id < 0 and abs(d - lead_d) <= R_SIB_D)
+          if not (is_lead and d <= R_LEAD_DIST and max(abs(q[1]) for q in h) >= R_LEAD_FROM):
+            continue
         if not (R_OFF_MIN <= abs(off) <= R_OFF_MAX):
           continue
         far_k = max(1.0, d / R_MOVE_DIST)

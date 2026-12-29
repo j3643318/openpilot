@@ -179,6 +179,24 @@ class TestRadarSideMonitor:
     assert sides(run(mover, 8.0, lead=(40.0, 1))) == {NONE, LEFT}
     assert sides(run(mover, 8.0, lead=(40.0, 7))) == {NONE}              # it is our lead already
 
+  def test_close_car_that_the_camera_already_calls_the_lead(self):
+    # seen on the road twice in one drive: a car squeezes in 5 m ahead and the camera takes it as the lead while it is still beside us
+    def near(d, **kw):
+      return lambda t: mover(t, start=2.4, speed=0.6, d=d, **kw)
+    assert sides(run(near(5.0), 8.0, lead=(5.0, 7))) == {NONE, LEFT}                # matched to the radar point
+    assert sides(run(near(5.0, sign=-1.0), 8.0, lead=(6.0, -1))) == {NONE, RIGHT}    # only the camera sees it as the lead
+    assert sides(run(near(5.0), 8.0, lead=(5.0, 1))) == {NONE}                       # another car is the lead, level with it
+    assert sides(run(near(5.0), 8.0, lead=(2.5, -1))) == {NONE, LEFT}                # still within the size of one car
+    assert sides(run(near(9.0), 8.0, lead=(4.0, -1))) == {NONE}                      # goes in front of our lead
+    assert sides(run(near(18.0), 8.0, lead=(18.0, 7))) == {NONE}                     # far enough: as before
+    # our own lead wandering inside the lane, or going back to the middle after a small swing
+    for start in (0.6, 1.0, 1.4):
+      assert sides(run(lambda t, start=start: mover(t, start=start, speed=0.6, d=6.0), 8.0, lead=(6.0, 7))) == {NONE}
+    for seed in range(8):
+      rnd = random.Random(seed)
+      out = run(lambda t, rnd=rnd: [(7, 6.0, 0.6 * math.sin(t) + rnd.gauss(0, 0.12), 0.0, 10.0, True)], 120.0, lead=(6.0, 7))
+      assert sides(out) == {NONE}, seed
+
   def test_range(self):
     assert sides(run(lambda t: mover(t, d=1.5), 8.0)) == {NONE}          # too close: radar glitches
     assert sides(run(lambda t: mover(t, d=45.0), 8.0)) == {NONE}         # too far for 36 km/h
