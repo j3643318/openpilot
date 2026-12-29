@@ -15,6 +15,7 @@ from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, RadarS
 from openpilot.selfdrive.controls.lib.cut_in_recorder import CutInRecorder
 from openpilot.selfdrive.controls.lib.drive_stats import DriveStats
 from openpilot.selfdrive.controls.lib.lead_depart_monitor import LeadDepartMonitor
+from openpilot.selfdrive.controls.lib.traffic_light_monitor import TrafficLightMonitor
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -229,6 +230,9 @@ class RadarD:
     self.lead_depart_monitor = LeadDepartMonitor()
     self.lead_depart_t = -1e9
 
+    # background record of where the driving model wanted to stop (red lights). Set up in main(). No sound, no picture, controls nothing.
+    self.light_monitor: TrafficLightMonitor | None = None
+
     self.tracks: dict[int, Track] = {}
     self.kalman_params = KalmanParams(DT_MDL)
 
@@ -271,6 +275,20 @@ class RadarD:
     except Exception:
       cloudlog.exception("T.O.P drive stats failed, switched off for this drive")
       self.drive_stats = None
+
+  def update_lights(self, sm: messaging.SubMaster) -> None:
+    try:
+      cs, md, lead = sm['carState'], sm['modelV2'], self.radar_state.leadOne
+      if not cs.canValid or not len(md.position.x) or not len(md.velocity.x):
+        return
+      self.light_monitor.update(self.current_time, float(cs.vEgo), bool(cs.standstill), cs.gearShifter not in LEAD_DEPART_IGNORE_GEARS,
+                                bool(cs.gasPressed), bool(cs.brakePressed), bool(cs.cruiseState.enabled),
+                                bool(cs.leftBlinker or cs.rightBlinker or abs(cs.steeringAngleDeg) > 45.),
+                                float(lead.dRel) if lead.status else None,
+                                float(md.position.x[-1]), float(md.velocity.x[-1]), float(md.action.desiredAcceleration))
+    except Exception:
+      cloudlog.exception("T.O.P traffic light record failed, switched off for this drive")
+      self.light_monitor = None
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     if self.frame % int(1. / DT_MDL) == 0:
@@ -344,6 +362,9 @@ class RadarD:
                                            bool(lead_one.status), lead_one.dRel, lead_one.vLead):
           self.lead_depart_t = self.current_time
         self.radar_state.leadDepart = 0. <= self.current_time - self.lead_depart_t < LEAD_DEPART_HOLD
+
+      if self.light_monitor is not None and self.ready:
+        self.update_lights(sm)
 
       if self.cut_in_enabled and self.ready:
         preds = [(l.prob, l.x[0], l.y[0]) if len(l.x) and len(l.y) else (0., 0., 0.) for l in leads_v3]
@@ -426,6 +447,11 @@ def main() -> None:
   except Exception:
     cloudlog.exception("T.O.P drive stats could not start")
     RD.drive_stats = None
+
+  try:
+    RD.light_monitor = TrafficLightMonitor()
+  except Exception:
+    cloudlog.exception("T.O.P traffic light record could not start")
 
   while 1:
     sm.update()
