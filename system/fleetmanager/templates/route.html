@@ -9,6 +9,7 @@
 {% autoescape false %}
     <br>
     <h1>Dashcam Segments (one per minute)</h1>
+    {% if started %}<p>{{ started }} 出發，時間是估算的，可能差一分鐘左右</p>{% endif %}
     <br>
     <video id="video" width="320" height="240" controls autoplay="autoplay" playsinline muted style="background:black">
     </video>
@@ -17,6 +18,8 @@
     <br>
     current view: <span id="currentview"></span>
     <br>
+    <a id="downloadone" href="#">下載這一分鐘</a>
+    <br><br>
     <a download="{{ route }}-{{ query_type }}.mp4" href="/footage/full/{{ query_type }}/{{ route }}">download full route {{ query_type }}</a>
     <br><br>
     <a href="{{ route }}?{{ query_segment }},qcamera">qcamera</a> -
@@ -38,6 +41,11 @@
             break
           }
         }
+    function showDownload() {
+      var a = document.getElementById("downloadone");
+      a.href = tracks.play();
+      a.download = tracks.list[tracks.index] + "-{{ query_type }}.mp4";
+    }
     var tracks = {
       list: segments,
       index: q_index,
@@ -56,12 +64,14 @@
       video.src = tracks.play();
       document.getElementById("currentsegment").textContent=video.src.split("/")[5];
       document.getElementById("currentview").textContent=video.src.split("/")[4];
+      showDownload();
       video.load();
       video.play();
     });
     video.src = tracks.play();
     document.getElementById("currentsegment").textContent=video.src.split("/")[5];
     document.getElementById("currentview").textContent=video.src.split("/")[4];
+    showDownload();
     </script>
 {% endautoescape %}
     <br><br>

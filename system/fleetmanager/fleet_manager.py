@@ -25,6 +25,7 @@ import io
 import os
 import secrets
 import threading
+from datetime import timedelta
 from flask import Flask, render_template, Response, request, send_file, send_from_directory
 from openpilot.common.realtime import set_core_affinity
 import openpilot.system.fleetmanager.helpers as fleet
@@ -77,6 +78,13 @@ def fcamera(cameratype, segment):
   return send_file(io.BytesIO(data), mimetype='video/mp4', conditional=True)
 
 
+def segment_label(start, segment):
+  num = segment.split("--")[2]
+  if start is None or not num.isdigit():
+    return segment
+  return f"第 {int(num) + 1} 分鐘 (約 {(start + timedelta(minutes=int(num))).strftime('%H:%M')})"
+
+
 @app.route("/footage/<route>")
 def route(route):
   if len(route) != 20:
@@ -89,12 +97,14 @@ def route(route):
     query_segment = (str(request.query_string).split(","))[0][2:]
     query_type = (str(request.query_string).split(","))[1][:-1]
 
+  start = fleet.route_starts().get(route)
   links = ""
   segments = ""
   for segment in fleet.segments_in_route(route):
-    links += "<a href='"+route+"?"+segment.split("--")[2]+","+query_type+"'>"+segment+"</a><br>"
+    links += "<a href='"+route+"?"+segment.split("--")[2]+","+query_type+"'>"+segment_label(start, segment)+"</a><br>"
     segments += "'"+segment+"',"
-  return render_template("route.html", route=route, query_type=query_type, links=links, segments=segments, query_segment=query_segment)
+  return render_template("route.html", route=route, query_type=query_type, links=links, segments=segments, query_segment=query_segment,
+                         started=start.strftime("%m/%d %H:%M") if start else "")
 
 
 @app.route("/footage/")
@@ -103,7 +113,9 @@ def footage():
   # the preview pictures are made when the browser asks for each one (find_previewgif), so the list opens right away
   route_paths = fleet.all_routes()
   gifs = [route_path + "--0/preview.gif" for route_path in route_paths]
-  zipped = zip(route_paths, gifs, strict=True)
+  starts = fleet.route_starts()
+  titles = [starts[r].strftime("%Y-%m-%d %H:%M") + " 出發" if r in starts else r for r in route_paths]
+  zipped = zip(route_paths, gifs, titles, strict=True)
   return render_template("footage.html", zipped=zipped)
 
 @app.route("/about")

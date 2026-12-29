@@ -22,6 +22,7 @@
 # THE SOFTWARE.
 import os
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from openpilot.system.hardware import PC
 from openpilot.system.hardware.hw import Paths
@@ -109,6 +110,30 @@ def segments_in_route(route):
   segment_names = [segment_name for segment_name in all_segment_names() if segment_name.time_str == route]
   segments = [segment_name.time_str + "--" + str(segment_name.segment_num) for segment_name in segment_names]
   return segments
+
+
+LOCAL_TZ = timezone(timedelta(hours=8))   # the device clock runs on UTC, the pages show Taiwan time
+
+
+def route_starts():
+  """
+  Approximate start time of every drive, {route: datetime}. The device clock can still be wrong in the first minutes after a
+  cold start, so it counts back from the last complete one-minute segment instead of using the first one.
+  """
+  ends = {}
+  for name in all_segment_names():
+    num = name.segment_num
+    path = os.path.join(Paths.log_root(), f"{name.time_str}--{num}", "qcamera.ts")
+    try:
+      ends.setdefault(name.time_str, {})[num] = os.path.getmtime(path)
+    except OSError:
+      continue
+  starts = {}
+  for route, e in ends.items():
+    nums = sorted(e)
+    k = nums[-2] if len(nums) > 1 else nums[-1]
+    starts[route] = datetime.fromtimestamp(e[k] - 60 * (k + 1), LOCAL_TZ)
+  return starts
 
 
 def ffmpeg_mp4_concat_wrap_process_builder(file_list, cameratype, chunk_size=1024*512):
