@@ -7,7 +7,7 @@ HERE = os.path.abspath(os.path.dirname(__file__))
 ROOT = HERE + "/.."
 
 blacklist = [
-  "opendbc_repo/opendbc/car/torque_data/lat_models/*",
+  "opendbc_top/opendbc/car/torque_data/lat_models/*",
   ".git/",
   ".github/workflows/",
 

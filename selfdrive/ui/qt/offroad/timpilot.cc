@@ -32,7 +32,7 @@ static QStringList get_list(const char* path)
 
       QProcess process;
       process.setWorkingDirectory("/data/openpilot");
-      process.start("python3", QStringList() << "opendbc_repo/opendbc/car/fingerprints.py");
+      process.start("python3", QStringList() << "opendbc_top/opendbc/car/fingerprints.py");
       process.waitForFinished(8000);
 
       if (process.exitCode() == 0) {
