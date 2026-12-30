@@ -745,6 +745,12 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
                                   "../assets/icons/road.png",
                                   this));
 
+  toggles.append(new ParamControl("TrafficLightDisplay",
+                                  tr("Traffic Light Display"),
+                                  tr("Show a small traffic light on the right side of the driving screen. The driving model does not report the colour of a light: red means it wants to stop with no car in front, green means it wants to go after such a stop. It stays dark behind another car. It can be wrong: always check the traffic light yourself. Display only: no sound, and it does not control the car."),
+                                  "../assets/icons/road.png",
+                                  this));
+
   toggles.append(new ParamControl("CutInAlert",
                                   tr("Cut-in Alert Frame"),
                                   tr("Show a red C-shaped frame on the left or right edge of the screen when a car from the next lane is about to cut in front of you. Works at any speed, except when nearly stopped. Display only: it does not change acceleration or braking. Takes effect on the next drive."),
@@ -924,7 +930,7 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
   toggle_layout->addWidget(horizontal_line());
   toggle_layout->addWidget(new ButtonParamControl("ScreenDimLevel",
                                                   tr("Dim Button Brightness"),
-                                                  tr("Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness."),
+                                                  tr("Brightness the screen drops to when you tap the dim button at the bottom left of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness."),
                                                   "../assets/icons/metric.png",
                                                   {"2%", "5%", "10%", "20%", "30%"}, 160));
 

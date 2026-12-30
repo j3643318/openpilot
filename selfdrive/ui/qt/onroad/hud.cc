@@ -42,6 +42,17 @@ void HudRenderer::updateState(const UIState &s) {
   hideBottomIcons = s.sm->rcv_frame("selfdriveState") > s.scene.started_frame && 
                    (*s.sm)["selfdriveState"].getSelfdriveState().getAlertSize() != cereal::SelfdriveState::AlertSize::NONE;
 
+  // small traffic light above the following distance icon. It stays up beside the automatic brake hold panel, which is on
+  // exactly while we wait at a light, and is hidden like the other icons while an alert bar is on screen.
+  {
+    const SubMaster &sub = *(s.sm);
+    const bool brake_hold = hideBottomIcons && sub["selfdriveState"].getSelfdriveState().getAlertSize() == cereal::SelfdriveState::AlertSize::SMALL &&
+                            QString::fromStdString(sub["selfdriveState"].getSelfdriveState().getAlertType()).startsWith("automaticBrakehold");
+    showTrafficLight = s.scene.traffic_light_display && (!hideBottomIcons || brake_hold);
+    trafficLight = sub.alive("radarState") && sub.rcv_frame("radarState") > s.scene.started_frame ?
+                   sub["radarState"].getRadarState().getTrafficLight() : cereal::RadarState::TrafficLight::NONE;
+  }
+
   blindSpotLeft = s.scene.blind_spot_left;
   blindSpotRight = s.scene.blind_spot_right;
   drivingPersonalitiesUIWheel = s.scene.driving_personalities_ui_wheel;
@@ -190,6 +201,10 @@ void HudRenderer::draw(QPainter &p, const QRect &surface_rect) {
     drawDrivingPersonalities(p, surface_rect);
   }
 
+  if (showTrafficLight) {
+    drawTrafficLight(p, surface_rect);
+  }
+
   // The turn signals used to be drawn here as small animated icons (drawTimSignals).
   // They are now shown as a blinking amber line down the screen edge, see OnroadWindow::updateState.
 
@@ -323,6 +338,29 @@ void HudRenderer::drawDrivingPersonalities(QPainter &p, const QRect &rect) {
   // 藍色格子直接表示跟車距離: 1 格 = Aggressive，2 格 = Standard，3 格 = Relaxed。切換時立刻換圖，不再先顯示 3 秒文字
   int index = qBound(0, personalityProfile, 2);
   drawIcon(p, QPoint(x, y), profile_data[index].first, blackColor(0), 1.0);
+}
+
+// A flat traffic light with two lamps, red on the left and green on the right as in Taiwan. There is no amber lamp:
+// this is guessed from what the driving model wants to do, which only tells "stop" from "go".
+void HudRenderer::drawTrafficLight(QPainter &p, const QRect &rect) {
+  const int cx = rightHandDM ? rect.right() - (btn_size - 24) / 2 - (bdr_s * 2) - 250 : rect.right() - (btn_size - 96) / 2 - (bdr_s * 2);
+  // centred above the following distance icon, as wide as the boxes on the left side of the screen and with the same gap
+  const QRectF box(cx - 103, rect.bottom() - footer_h / 2 - 80 - 106 - 132, 206, 132);
+
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(Qt::NoPen);
+  p.setBrush(QColor(20, 31, 30, 235));
+  p.drawRoundedRect(box, 24, 24);
+
+  const bool on[2] = {trafficLight == cereal::RadarState::TrafficLight::RED, trafficLight == cereal::RadarState::TrafficLight::GREEN};
+  const QColor lit[2] = {QColor(240, 68, 56), QColor(72, 196, 112)};
+  const QColor dark[2] = {QColor(88, 48, 44), QColor(35, 71, 51)};
+  for (int i = 0; i < 2; i++) {
+    p.setBrush(on[i] ? lit[i] : dark[i]);
+    p.drawEllipse(QPointF(cx + (i == 0 ? -46 : 46), box.center().y()), 38, 38);
+  }
+  p.restore();
 }
 
 void HudRenderer::drawTimSignals(QPainter &p, const QRect &rect) {

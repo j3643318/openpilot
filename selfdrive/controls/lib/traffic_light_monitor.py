@@ -4,7 +4,9 @@
 駕駛模型沒有「燈號顏色」這種輸出，這裡看的是它規劃的路線: 前面沒車卻打算停下來，多半是紅燈；停著的時候路線突然變長，多半是綠燈。
 每一次「模型想停」和「實際停車」記一行，寫在 top_light_log.jsonl，附在 T.O.P 記錄頁，之後和行車影像裡真正的燈號對照，看判斷準不準。
 
-只記錄: 沒有聲音、沒有圖示，不切換實驗模式，也不參與任何油門、煞車、轉向控制。
+另外把目前的推測 (light: 無、紅、綠) 給行車畫面右側的紅綠燈圖示用。
+
+只記錄和顯示: 沒有聲音，不切換實驗模式，也不參與任何油門、煞車、轉向控制。
 """
 from __future__ import annotations
 
@@ -36,6 +38,12 @@ STOP_LEAD_D = 20.0         # [m] 停住時前車在這個距離內: 是跟著前
 STOP_LEAD_PART = 0.5       # 停著的時間有這麼多比例前面都有車，才算跟著前車停 (等紅燈時橫向經過的車、機車會短暫被當成前車)
 MOVE_V = 0.5               # [m/s]
 DATA_GAP = 1.0             # [s] 資料中斷超過這麼久就全部重來
+# ***** 畫面上的紅綠燈圖示 *****
+NONE, RED, GREEN = 0, 1, 2
+SHOW_OFF_TIME = 1.0        # [s] 模型不想停了，紅燈再留這麼久才熄，避免閃爍
+SHOW_GO_TIME = 3.0         # [s] 綠燈起步以後，再亮這麼久
+SHOW_LEAD_TIME = 2.0       # [s] 停著時前面一直有車超過這麼久才熄 (等紅燈時橫向經過的車不算)
+
 PROF_DT = 1.0              # [s] 事件前後每隔多久留一筆 [相對秒數, 時速, 路線長度, 路線最後的時速]
 PROF_LEN = 12              # 留幾筆
 MAX_LINES = 300            # 檔案保留最近這麼多行
@@ -82,6 +90,9 @@ class TrafficLightMonitor:
     self.ep: dict | None = None           # 進行中的「模型想停」
     self.stop: dict | None = None         # 進行中的停車
     self.prof: deque = deque(maxlen=PROF_LEN)   # 最近 12 秒的 (t, 時速, 路線長度, 路線最後的時速)
+    self.light = NONE                     # 目前的推測，給畫面用
+    self.near_t: float | None = None      # 停著時，前面從什麼時候開始有車
+    self.still_t = -1e9                   # 最後一次停著的時間
     self._reset_stop()
 
   def _reset_stop(self) -> None:
@@ -146,6 +157,7 @@ class TrafficLightMonitor:
       if self.stop_t is not None and v > MOVE_V:
         self._finish_stop(t, gas)
       self._watch_moving(t, v, gas, brake, cruise_on, turning, lead_d, plan_len, plan_v_end, plan_a)
+      self._show_moving(t, v, lead_d, plan_len)
       return
 
     if self.stop_t is None:
@@ -153,6 +165,34 @@ class TrafficLightMonitor:
     elif lead_d is not None and lead_d < STOP_LEAD_D:
       self.lead_time += dt
     self._watch_stopped(t, lead_d, plan_len)
+    self._show_stopped(t, lead_d)
+
+  # ---- 畫面 ----
+  def _show_moving(self, t, v, lead_d, plan_len) -> None:
+    self.near_t = None
+    near = lead_d is not None and lead_d < STOP_LEAD_D
+    if self.ep is not None and t - self.ep["last"] <= SHOW_OFF_TIME:
+      self.light = RED
+    elif self.light == RED and v <= AI_MIN_V and plan_len < STAY_LEN and not near:
+      pass                                # 紅燈前慢慢往前挪
+    elif self.light == GREEN and t - self.still_t <= SHOW_GO_TIME:
+      pass
+    else:
+      self.light = NONE
+
+  def _show_stopped(self, t, lead_d) -> None:
+    self.still_t = t
+    if lead_d is not None and lead_d < STOP_LEAD_D:
+      if self.near_t is None:
+        self.near_t = t
+      if t - self.near_t > SHOW_LEAD_TIME:
+        self.light = NONE                 # 跟在前車後面，看不出燈號
+      return
+    self.near_t = None
+    if self.armed and self.go_t is not None and t - self.go_t >= GO_TIME:
+      self.light = GREEN
+    elif self.stay_t is not None and t - self.stay_t >= STAY_TIME:
+      self.light = RED
 
   def _watch_moving(self, t, v, gas, brake, cruise_on, turning, lead_d, plan_len, plan_v_end, plan_a) -> None:
     for_lead = lead_d is not None and lead_d < plan_len + LEAD_MARGIN

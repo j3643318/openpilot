@@ -1393,6 +1393,14 @@ Data</source>
         <translation>停車時（例如停紅燈），前車開走而您還沒起步，會發出提示音提醒。此功能只提醒駕駛，不會辨識紅綠燈，也不會讓車輛自動前進。開啟安靜模式時仍會發出聲音。</translation>
     </message>
     <message>
+        <source>Traffic Light Display</source>
+        <translation>紅綠燈顯示（AI 推測）</translation>
+    </message>
+    <message>
+        <source>Show a small traffic light on the right side of the driving screen. The driving model does not report the colour of a light: red means it wants to stop with no car in front, green means it wants to go after such a stop. It stays dark behind another car. It can be wrong: always check the traffic light yourself. Display only: no sound, and it does not control the car.</source>
+        <translation>在行車畫面右側顯示小紅綠燈。駕駛模型不會直接告訴我們燈號顏色：前面沒有車、模型卻想停，就亮紅燈；停下後模型想走了，就亮綠燈。跟在前車後面時不會亮。判斷可能有誤，請務必自己看燈號。只有顯示，沒有聲音，也不會控制車輛。</translation>
+    </message>
+    <message>
         <source>Cut-in Alert Frame</source>
         <translation>切入提醒（紅框）</translation>
     </message>
@@ -1441,8 +1449,8 @@ Data</source>
         <translation>調暗鍵亮度</translation>
     </message>
     <message>
-        <source>Brightness the screen drops to when you tap the dim button at the bottom right of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness.</source>
-        <translation>按下行車畫面右下角的調暗鍵後，螢幕會降到這個亮度；再按一次恢復正常亮度。熄火後會記住按鍵的狀態，出現警告時會暫時恢復正常亮度。</translation>
+        <source>Brightness the screen drops to when you tap the dim button at the bottom left of the driving screen. Tap the button again for normal brightness. The button keeps its state after the engine is switched off. Warnings are always shown at normal brightness.</source>
+        <translation>按下行車畫面左下角的調暗鍵後，螢幕會降到這個亮度；再按一次恢復正常亮度。熄火後會記住按鍵的狀態，出現警告時會暫時恢復正常亮度。</translation>
     </message>
     <message>
         <source>Enable Jetson Support</source>

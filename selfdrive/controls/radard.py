@@ -230,7 +230,8 @@ class RadarD:
     self.lead_depart_monitor = LeadDepartMonitor()
     self.lead_depart_t = -1e9
 
-    # background record of where the driving model wanted to stop (red lights). Set up in main(). No sound, no picture, controls nothing.
+    # background record of where the driving model wanted to stop (red lights), and the guess shown by the small traffic light on the
+    # driving screen. Set up in main(). No sound, controls nothing.
     self.light_monitor: TrafficLightMonitor | None = None
 
     self.tracks: dict[int, Track] = {}
@@ -286,6 +287,7 @@ class RadarD:
                                 bool(cs.leftBlinker or cs.rightBlinker or abs(cs.steeringAngleDeg) > 45.),
                                 float(lead.dRel) if lead.status else None,
                                 float(md.position.x[-1]), float(md.velocity.x[-1]), float(md.action.desiredAcceleration))
+      self.radar_state.trafficLight = self.light_monitor.light
     except Exception:
       cloudlog.exception("T.O.P traffic light record failed, switched off for this drive")
       self.light_monitor = None

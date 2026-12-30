@@ -24,7 +24,10 @@ private:
   bool engageable;
 };
 
-// Quick screen dimming button at the bottom right of the driving screen.
+// The dim button is as wide as the MAX speed box and the automatic brake hold panel (outline included), so their edges line up.
+const int dim_btn_size = 206;
+
+// Quick screen dimming button at the bottom left of the driving screen.
 // Tap to hold the screen down to the brightness picked in the settings, tap again for normal brightness.
 class BrightnessButton : public QPushButton {
 public:
@@ -37,7 +40,7 @@ private:
   bool dim = false;
 };
 
-// Quick switch for the cut-in early slowdown, next to the dim button.
+// Quick switch for the cut-in early slowdown, at the bottom right.
 // It is only offered while the early slowdown is switched on in the settings ("CutInBrake"): available() says so.
 // Tapping it pauses and resumes the slowdown ("CutInBrakeOn"); green while it is working.
 // radard picks the change up within a second.

@@ -21,6 +21,7 @@ private:
 
   void drawIcon(QPainter &p, QPoint pos, const QPixmap &img, QColor bg_color = QColor(0,0,0,0), qreal opacity = 1.0);
   void drawDrivingPersonalities(QPainter &p, const QRect &rect);
+  void drawTrafficLight(QPainter &p, const QRect &rect);
   void drawTimSignals(QPainter &p, const QRect &rect);
   void drawSpeedLimitSigns(QPainter &p, QRect &sign_rect);
   void drawUpcomingSpeedLimit(QPainter &p);
@@ -78,6 +79,8 @@ private:
   bool drivingPersonalitiesUIWheel = false;
   bool timSignals = false;
   bool hideBottomIcons = false;
+  bool showTrafficLight = false;
+  cereal::RadarState::TrafficLight trafficLight = cereal::RadarState::TrafficLight::NONE;
   bool turnSignalLeft = false;
   bool turnSignalRight = false;
   bool rightHandDM = false;

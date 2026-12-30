@@ -25,10 +25,13 @@ class Sim:
     self.m = TrafficLightMonitor(self.path, threaded=False)
 
   def run(self, secs, v, plan, lead=lambda t: None, gas=lambda t: False, brake=lambda t: False, drive=lambda t: True, turning=lambda t: False, t0=0.0):
+    self.lights = []
     for i in range(int(secs / DT)):
       t = t0 + i * DT
       ln, ve, a = plan(t)
       assert self.m.update(t, v(t), v(t) < 0.05, drive(t), gas(t), brake(t), False, turning(t), lead(t), ln, ve, a) is None
+      if not self.lights or self.lights[-1][1] != self.m.light:
+        self.lights.append((round(t, 1), self.m.light))
     return self.log
 
   @property
@@ -129,6 +132,58 @@ class TestWantedToStop:
 
   def test_because_of_a_car(self, tmp_path):
     assert Sim(tmp_path).run(40, lambda t: 14.0, lambda t: (50.0, 0.0, -1.8) if 10 < t < 13 else (140.0, 14.0, 0.0), lead=lambda t: 45.0) == []
+
+
+class TestDisplay:
+  """What the small traffic light on the driving screen shows: a list of (time, light) changes."""
+
+  def show(self, tmp_path, *args, **kw):
+    s = Sim(tmp_path)
+    s.run(*args, **kw)
+    return s.lights
+
+  def test_red_until_green_then_off_after_driving_away(self, tmp_path):
+    got = self.show(tmp_path, 60, then_go, red_then_green(40.0))
+    assert [x for _, x in got] == [tl.NONE, tl.RED, tl.GREEN, tl.NONE]
+    t = [x for x, _ in got]
+    assert 11 <= t[1] < 11.6 and 40.4 < t[2] < 40.7 and 46.5 < t[3] < 47.5     # drives off at 44 s
+
+  def test_dark_behind_a_car(self, tmp_path):
+    assert self.show(tmp_path, 60, then_go, red_then_green(40.0), lead=lambda t: max(40.0 - 2 * max(t - 5, 0), 5.0)) == [(0.0, tl.NONE)]
+    # also when the car in front stopped a moment after us
+    got = self.show(tmp_path, 40, approach, red_then_green(1e9), lead=lambda t: 6.0 if t > 25 else None)
+    assert [x for _, x in got] == [tl.NONE, tl.RED, tl.NONE] and 27 < got[-1][0] < 27.3
+
+  def test_stays_red_while_others_cross_in_front(self, tmp_path):
+    got = self.show(tmp_path, 39, approach, red_then_green(40.0), lead=lambda t: 8.0 if t > 19.5 and (t % 7) < 1.8 else None)
+    assert [x for _, x in got] == [tl.NONE, tl.RED]
+
+  def test_no_flicker(self, tmp_path):
+    # the model wavers while slowing down
+    base = red_then_green(1e9)
+    got = self.show(tmp_path, 30, approach, lambda t: (60.0, 5.0, 0.0) if 14 < t < 14.8 else base(t))
+    assert [x for _, x in got] == [tl.NONE, tl.RED]
+    got = self.show(tmp_path, 60, approach, lambda t: (50.0, 8.0, 0.5) if 30 < t < 30.3 else base(t))
+    assert [x for _, x in got] == [tl.NONE, tl.RED]
+
+  def test_first_in_row_after_the_car_in_front_left(self, tmp_path):
+    # crawled up behind someone, he got through and we are first now: red, although this stop is not kept in the record
+    s = Sim(tmp_path)
+    assert s.run(40, lambda t: 1.5 if t < 5 else 0.0, lambda t: (3.0, 0.0, -0.5), lead=lambda t: 5.0 if t < 10 else None) == []
+    assert [x for _, x in s.lights] == [tl.NONE, tl.RED] and 11 <= s.lights[-1][0] < 11.3
+
+  def test_creeping_up_to_the_line_stays_red(self, tmp_path):
+    got = self.show(tmp_path, 39, lambda t: 1.0 if 28 < t < 30 else approach(t), red_then_green(1e9))
+    assert [x for _, x in got] == [tl.NONE, tl.RED]
+
+  def test_green_can_turn_red_again(self, tmp_path):
+    base = red_then_green(1e9)
+    got = self.show(tmp_path, 60, approach, lambda t: (50.0, 8.0, 0.5) if 30 < t < 35 else base(t))
+    assert [x for _, x in got] == [tl.NONE, tl.RED, tl.GREEN, tl.RED]
+
+  def test_off_when_driving_parked_or_data_stops(self, tmp_path):
+    assert self.show(tmp_path, 30, lambda t: 14.0, lambda t: (140.0, 14.0, 0.0)) == [(0.0, tl.NONE)]
+    assert self.show(tmp_path, 60, approach, red_then_green(1e9), drive=lambda t: t < 30)[-1] == (30.0, tl.NONE)
 
 
 class TestFile:

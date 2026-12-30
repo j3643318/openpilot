@@ -69,7 +69,7 @@ void OnroadAlerts::drawBrakeHoldPanel(QPainter &p, const QRect &r) {
 
   // brake hold symbol: a circle with an H between two arcs, green while the brake is held
   const QColor green(64, 214, 124);
-  const QPoint c(r.center().x(), r.top() + 84);
+  const QPoint c(r.center().x(), r.top() + 76);
   p.setBrush(Qt::NoBrush);
   p.setPen(QPen(green, 7, Qt::SolidLine, Qt::RoundCap));
   p.drawEllipse(c, 36, 36);
@@ -83,8 +83,8 @@ void OnroadAlerts::drawBrakeHoldPanel(QPainter &p, const QRect &r) {
   // the text, one character under the other
   const int n = alert.text1.length();
   if (n > 0) {
-    const int top = c.y() + 54 + 26;
-    const int pitch = std::min(74, (r.bottom() - 28 - top) / n);
+    const int top = c.y() + 54 + 14;
+    const int pitch = std::min(74, (r.bottom() - 18 - top) / n);
     p.setPen(QColor(0xff, 0xff, 0xff));
     p.setFont(InterFont(std::max(20, pitch * 9 / 10), QFont::DemiBold));
     for (int i = 0; i < n; i++) {
@@ -99,7 +99,7 @@ void OnroadAlerts::paintEvent(QPaintEvent *event) {
   }
 
   if (alert.size == cereal::SelfdriveState::AlertSize::SMALL && alert.type.startsWith("automaticBrakehold")) {
-    const QRect panel(46, 300, 200, height() - 300 - 60);
+    const QRect panel(46, 300, 200, height() - 300 - 268);   // ends above the dim button in the corner
     if (panel.height() >= 400) {
       QPainter p(this);
       drawBrakeHoldPanel(p, panel);

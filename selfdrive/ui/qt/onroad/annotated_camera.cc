@@ -35,7 +35,7 @@ void AnnotatedCameraWidget::updateState(const UIState &s) {
   }
   hud.updateState(s);
 
-  // quick dim button: bottom corner on the side away from the driver monitoring icon.
+  // quick dim button: bottom left corner, to the right of the driver monitoring icon when that one is shown there.
   // Like the other bottom icons it is hidden while an alert bar is on screen. The automatic brake hold message
   // is drawn as a panel on the left (see OnroadAlerts), which covers nothing down here, so the buttons stay.
   SubMaster &sm = *(s.sm);
@@ -48,21 +48,27 @@ void AnnotatedCameraWidget::updateState(const UIState &s) {
     alert_shown = ss.getAlertSize() != cereal::SelfdriveState::AlertSize::NONE && !brake_hold;
   }
   const int corner = UI_BORDER_SIZE + btn_size / 2;
-  int dim_x = right_hand_dm ? corner : width() - corner;
-  int dim_y = height() - corner;
-  if (!right_hand_dm && s.scene.driving_personalities_ui_wheel) {
-    // the following distance icon (HudRenderer::drawDrivingPersonalities) sits in that corner: stay left of it, on its line
-    dim_x -= btn_size + 50;
-    dim_y = height() - 111;
-  }
-  brightness_btn->move(dim_x - btn_size / 2, dim_y - btn_size / 2);
+  const bool dm_icon_left = !s.scene.lite && !right_hand_dm && sm.rcv_frame("driverStateV2") > s.scene.started_frame;
+  // Its edges line up with the MAX speed box and the automatic brake hold panel above it (centre at x = 145),
+  // and its middle with the middle of the following distance icon on the other side.
+  const int icon_line = height() - 118;
+  const int dim_x = dm_icon_left ? corner + btn_size / 2 + 30 + dim_btn_size / 2 : 145;
+  brightness_btn->move(dim_x - dim_btn_size / 2, icon_line - dim_btn_size / 2);
   brightness_btn->setVisible(!alert_shown);
   brightness_btn->updateState();
 
-  // quick switch for the cut-in early slowdown: beside the dim button, and only while that function is switched on in the settings
-  const int brake_x = dim_x + (right_hand_dm ? (btn_size + 30) : -(btn_size + 30));
+  // quick switch for the cut-in early slowdown: bottom right, and only while that function is switched on in the settings
+  int brake_x = width() - corner;
+  int brake_y = height() - corner;
+  if (right_hand_dm) {
+    brake_x -= 2 * (btn_size + 50);      // the driver monitoring and following distance icons are on this side
+  } else if (s.scene.driving_personalities_ui_wheel) {
+    // the following distance icon (HudRenderer::drawDrivingPersonalities) sits in that corner: stay left of it, on its line
+    brake_x -= btn_size + 50;
+    brake_y = icon_line;
+  }
   cut_in_brake_btn->updateState(s);
-  cut_in_brake_btn->move(brake_x - btn_size / 2, dim_y - btn_size / 2);
+  cut_in_brake_btn->move(brake_x - btn_size / 2, brake_y - btn_size / 2);
   cut_in_brake_btn->setVisible(!alert_shown && cut_in_brake_btn->available());
 }
 

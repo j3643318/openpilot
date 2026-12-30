@@ -54,7 +54,7 @@ void ExperimentalButton::paintEvent(QPaintEvent *event) {
 
 // BrightnessButton
 BrightnessButton::BrightnessButton(QWidget *parent) : QPushButton(parent) {
-  setFixedSize(btn_size, btn_size);
+  setFixedSize(dim_btn_size, dim_btn_size);
   setVisible(false);  // shown and placed by the driving screen
   QObject::connect(this, &QPushButton::clicked, [this]() {
     device()->setDim(!device()->dimOn());
@@ -73,6 +73,7 @@ void BrightnessButton::updateState() {
 void BrightnessButton::paintEvent(QPaintEvent *event) {
   QPainter p(this);
   p.setRenderHint(QPainter::Antialiasing);
+  p.scale(double(dim_btn_size) / btn_size, double(dim_btn_size) / btn_size);
   const QPointF c(btn_size / 2.0, btn_size / 2.0);
   p.setPen(Qt::NoPen);
   p.setBrush(QColor(0, 0, 0, 166));

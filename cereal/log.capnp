@@ -758,6 +758,13 @@ struct RadarState @0x9a185389d6fdd05f {
   cutInLowSpeed @16 :Bool;   # true while a cut-in is detected below the speed set for the early slowdown
   cutInSound @17 :Bool;      # true while a cut-in is detected below the speed set for the sound
   leadDepart @18 :Bool;      # the stopped car in front has driven off (chime), true for a moment
+  trafficLight @19 :TrafficLight;   # guessed from what the driving model wants to do, for the display only
+
+  enum TrafficLight {
+    none @0;
+    red @1;     # no car in front, and the model wants to stop or stay stopped
+    green @2;   # we are stopped with no car in front, and the model now wants to go
+  }
 
   struct LeadData {
     dRel @0 :Float32;
