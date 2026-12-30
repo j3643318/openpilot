@@ -21,16 +21,13 @@ def _settings(params) -> list[str]:
     if isinstance(v, bytes):
       v = v.decode("utf8", errors="replace")
     return default if v is None or v == "" else str(v)
-  def kph(key, default="60"):
-    v = text(key, default)
-    return "不限" if key == "CutInSoundMaxSpeed" and v.isdigit() and int(v) > 100 else v + " km/h"
   brake = b('CutInBrake')
   if params.get_bool('CutInBrake'):
     brake += " (行車畫面按鈕: " + ("開" if params.get_bool('CutInBrakeOn') else "暫停") + ")"
   return [
     f"切入紅框: {b('CutInAlert')}",
-    f"切入提示音: {b('CutInSound')}  車速: {kph('CutInSoundMaxSpeed')}",
-    f"切入提早減速: {brake}  車速: {kph('CutInMaxSpeed')}",
+    f"切入提示音: {b('CutInSound')}",
+    f"切入提早減速: {brake}  車速: {text('CutInMaxSpeed', '60')} km/h",
     f"前車起步提醒: {b('LeadDepartAlert')}  NNFF: {b('NNFF')}  車種: {text('CarModel', '(自動)')}",
   ]
 

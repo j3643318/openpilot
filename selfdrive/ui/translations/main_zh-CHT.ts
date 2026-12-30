@@ -1429,20 +1429,8 @@ Data</source>
         <translation>切入提示音</translation>
     </message>
     <message>
-        <source>Below the speed set in Cut-in Sound Speed, play one soft tone when a cut-in is detected. Also plays in Quiet Drive. A change takes effect within a second.</source>
-        <translation>車速低於「切入提示音車速」時，偵測到切入會發出一聲柔和的提示音。開啟安靜模式時仍會發出聲音。一秒內生效。</translation>
-    </message>
-    <message>
-        <source>Cut-in Sound Speed</source>
-        <translation>切入提示音車速</translation>
-    </message>
-    <message>
-        <source>The cut-in sound plays only below this speed. Adjustable from 20 to 100 km/h in 5 km/h steps; one more step up is No limit, for any speed. A change takes effect within a second.</source>
-        <translation>切入提示音只在車速低於這個值時作用。可在 20 到 100 公里之間調整，每次 5 公里；再往上一格是「不限」，任何車速都會響。一秒內生效。</translation>
-    </message>
-    <message>
-        <source>No limit</source>
-        <translation>不限</translation>
+        <source>Play one soft tone when a cut-in is detected, at any speed. Also plays in Quiet Drive. A change takes effect within a second.</source>
+        <translation>偵測到切入時發出一聲柔和的提示音，任何車速都會響。開啟安靜模式時仍會發出聲音。一秒內生效。</translation>
     </message>
     <message>
         <source>Cut-in Early Slowdown</source>

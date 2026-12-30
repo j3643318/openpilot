@@ -7,7 +7,7 @@ from openpilot.selfdrive.controls.lib.cut_in_recorder import CutInRecorder, read
 
 DT = 0.05
 NO_LEAD = (0.0, 0.0, 0.0)
-CFG = {"alert": True, "sound": False, "brake": False, "brake_kph": 60, "sound_kph": 60}
+CFG = {"alert": True, "sound": False, "brake": False, "brake_kph": 60}
 
 
 class Lead:

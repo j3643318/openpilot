@@ -193,15 +193,12 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
   return lead_dict
 
 
-def cut_in_speeds(params) -> tuple[int, int]:
-  """Speeds picked in the settings (km/h): for the cut-in early slowdown, and for the cut-in sound (above 100 = no limit)"""
-  out = []
-  for key in ("CutInMaxSpeed", "CutInSoundMaxSpeed"):
-    try:
-      out.append(int(params.get(key) or 60))
-    except (ValueError, TypeError):
-      out.append(60)
-  return out[0], out[1]
+def cut_in_speed(params) -> int:
+  """Speed picked in the settings (km/h) below which the cut-in early slowdown works"""
+  try:
+    return int(params.get("CutInMaxSpeed") or 60)
+  except (ValueError, TypeError):
+    return 60
 
 
 LEAD_DEPART_HOLD = 0.5   # [s] the "lead has driven off" flag stays up this long so that the sound process cannot miss it
@@ -220,7 +217,7 @@ class RadarD:
     # shown while it is on in the settings, pauses and resumes it (CutInBrakeOn)
     self.cut_in_brake = params.get_bool("CutInBrake") and params.get_bool("CutInBrakeOn")
     self.cut_in_enabled = params.get_bool("CutInBrake") or params.get_bool("CutInAlert") or params.get_bool("CutInSound")
-    self.cut_in_monitor = CutInMonitor(*cut_in_speeds(params))
+    self.cut_in_monitor = CutInMonitor(cut_in_speed(params))
     self.cut_in_radar = RadarSideMonitor()   # radar version: cars in the next lane moving towards our path (red frame and sound only)
     self.cut_in_radar_ok = True
     self.cut_in_recorder = CutInRecorder()   # keeps a small record of every cut-in alert, shown on the device's web page
@@ -365,10 +362,10 @@ class RadarD:
         self.cut_in_brake = brake_setting and self.params.get_bool("CutInBrakeOn")
         self.cut_in_enabled = brake_setting or self.params.get_bool("CutInAlert") or self.params.get_bool("CutInSound")
         self.lead_depart_enabled = self.params.get_bool("LeadDepartAlert")
-        speeds = cut_in_speeds(self.params)
-        self.cut_in_monitor.set_speeds(*speeds)
+        brake_kph = cut_in_speed(self.params)
+        self.cut_in_monitor.set_speed(brake_kph)
         self.cut_in_cfg = {"alert": self.params.get_bool("CutInAlert"), "sound": self.params.get_bool("CutInSound"),
-                           "brake": self.cut_in_brake, "brake_kph": speeds[0], "sound_kph": speeds[1]}
+                           "brake": self.cut_in_brake, "brake_kph": brake_kph}
 
       # chime when the stopped car in front drives off. Only sets a flag; the sound process plays it.
       if self.lead_depart_enabled:

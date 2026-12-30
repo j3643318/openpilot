@@ -6,11 +6,11 @@ DT = 0.05
 NO_LEAD = (0.0, 0.0, 0.0)
 
 
-def run(scene, duration, v_ego=8.0, max_kph=None, sound_kph=60):
+def run(scene, duration, v_ego=8.0, max_kph=None):
   """scene(t) returns the three lead predictions [(prob, x, y)] * 3. Returns [(t, side, lead_idx)] for every step.
   run.lows holds, for every step, whether the monitor also reported driving below the speed set for the early slowdown,
-  run.sounds the same for the speed set for the sound."""
-  m = CutInMonitor(sound_max_kph=sound_kph) if max_kph is None else CutInMonitor(max_kph, sound_kph)
+  run.sounds whether the sound may play (any speed)."""
+  m = CutInMonitor() if max_kph is None else CutInMonitor(max_kph)
   v = v_ego if callable(v_ego) else (lambda t: v_ego)
   out = []
   lows = []
@@ -99,14 +99,14 @@ class TestCutInMonitor:
     for kph in (5, 30, 59, 61, 90, 130):
       assert sides(run(cut_in(5.0, x=8.0), 12.0, v_ego=kph / 3.6)) == {NONE, LEFT}
     assert sides(run(cut_in(5.0), 12.0, v_ego=0.0)) == {NONE}          # stopped
-    # the sound and the early slowdown only below the set speed (60 km/h unless set otherwise)
+    # the early slowdown only below the set speed (60 km/h unless set otherwise)
     assert not low(cut_in(5.0), 12.0, v_ego=61 / 3.6)
     assert not low(cut_in(5.0), 12.0, v_ego=0.0)
     assert low(cut_in(5.0), 12.0, v_ego=59 / 3.6)
     assert low(cut_in(5.0), 12.0, v_ego=5 / 3.6)
 
   def test_adjustable_speed(self):
-    # the speed for the sound and the early slowdown can be set from 20 to 60 km/h in 5 km/h steps
+    # the speed for the early slowdown can be set from 20 to 60 km/h in 5 km/h steps
     for kph in range(20, 65, 5):
       assert not low(cut_in(5.0), 12.0, v_ego=(kph + 1) / 3.6, max_kph=kph)
       assert low(cut_in(5.0), 12.0, v_ego=(kph - 1) / 3.6, max_kph=kph)
@@ -115,32 +115,28 @@ class TestCutInMonitor:
     assert not low(cut_in(5.0), 12.0, v_ego=80 / 3.6, max_kph=200)
     assert low(cut_in(5.0), 12.0, v_ego=15 / 3.6, max_kph=0)
 
-  def test_sound_speed_is_separate(self):
-    # the sound has its own speed: 20 to 100 km/h in 5 km/h steps, or no limit
-    for kph in range(20, 105, 5):
-      assert not sound(cut_in(5.0, x=8.0), 12.0, v_ego=(kph + 1) / 3.6, sound_kph=kph)
-      assert sound(cut_in(5.0, x=8.0), 12.0, v_ego=(kph - 1) / 3.6, sound_kph=kph)
-    for no_limit in (None, 105, 999):
-      assert sound(cut_in(5.0, x=8.0), 12.0, v_ego=150 / 3.6, sound_kph=no_limit)
-      assert not sound(cut_in(5.0, x=8.0), 12.0, v_ego=0.0, sound_kph=no_limit)   # still nothing when stopped
-    # the two speeds do not affect each other
-    assert sound(cut_in(5.0), 12.0, v_ego=70 / 3.6, max_kph=30, sound_kph=80) and not low(cut_in(5.0), 12.0, v_ego=70 / 3.6, max_kph=30, sound_kph=80)
-    assert low(cut_in(5.0), 12.0, v_ego=50 / 3.6, max_kph=60, sound_kph=30) and not sound(cut_in(5.0), 12.0, v_ego=50 / 3.6, max_kph=60, sound_kph=30)
+  def test_sound_at_any_speed(self):
+    # the sound has only an on/off switch: it follows the alert at any speed, whatever is set for the early slowdown
+    for kph in (5, 30, 59, 61, 90, 150):
+      for max_kph in (20, 60):
+        assert sound(cut_in(5.0, x=8.0), 12.0, v_ego=kph / 3.6, max_kph=max_kph)
+        assert [bool(o[1]) for o in run(cut_in(5.0, x=8.0), 12.0, v_ego=kph / 3.6, max_kph=max_kph)] == [bool(x) for x in run.sounds]
+    assert not sound(cut_in(5.0, x=8.0), 12.0, v_ego=0.0)   # still nothing when stopped
 
-  def test_set_speeds_while_running(self):
-    m = CutInMonitor(60, 60)
+  def test_set_speed_while_running(self):
+    m = CutInMonitor(30)
     scene = [NO_LEAD, (0.6, 9.0, -2.0), (0.7, 9.0, -2.0)]
     for i in range(20):
-      m.update(i * DT, 80 / 3.6, scene)
-    assert m.side == LEFT and not m.sound and not m.low_speed
-    m.set_speeds(60, None)   # changed in the settings: the alert that is already showing must not restart
-    m.update(20 * DT, 80 / 3.6, scene)
+      m.update(i * DT, 50 / 3.6, scene)
     assert m.side == LEFT and m.sound and not m.low_speed
+    m.set_speed(60)   # changed in the settings: the alert that is already showing must not restart
+    m.update(20 * DT, 50 / 3.6, scene)
+    assert m.side == LEFT and m.sound and m.low_speed
 
   def test_speed_hysteresis(self):
-    # hovering around the set speed must not make the sound / slowdown flag flicker
+    # hovering around the set speed must not make the slowdown flag flicker
     rng = random.Random(1)
-    run(cut_in(5.0), 9.0, v_ego=lambda t: (51 if t > 6.0 else 49) / 3.6 + rng.gauss(0, 0.05), max_kph=50, sound_kph=50)
+    run(cut_in(5.0), 9.0, v_ego=lambda t: (51 if t > 6.0 else 49) / 3.6 + rng.gauss(0, 0.05), max_kph=50)
     for on in (run.lows, run.sounds):
       assert any(on)
       assert sum(1 for a, b in zip(on, on[1:], strict=False) if a != b) <= 2

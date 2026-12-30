@@ -619,9 +619,9 @@ SettingsWindow::SettingsWindow(QWidget *parent) : QFrame(parent) {
 class StepParamControl : public AbstractControl {
 public:
   StepParamControl(const QString &param, const QString &title, const QString &desc, const QString &icon,
-                   int min_value, int max_value, int step, int default_value, const QString &unit, const QString &top = "")
+                   int min_value, int max_value, int step, int default_value, const QString &unit)
       : AbstractControl(title, desc, icon), key(param.toStdString()), min_v(min_value), max_v(max_value), step_v(step),
-        unit_text(unit), top_text(top) {
+        unit_text(unit) {
     const std::string stored = params.get(key);
     value = stored.empty() ? default_value : atoi(stored.c_str());
     value = std::clamp(min_v + ((value - min_v + step_v / 2) / step_v) * step_v, min_v, max_v);
@@ -665,9 +665,8 @@ private:
     showValue();
   }
 
-  // the highest value shows as a word instead of a number when one was given ("No limit")
   void showValue() {
-    label->setText((value == max_v && !top_text.isEmpty()) ? top_text : QString::number(value) + " " + unit_text);
+    label->setText(QString::number(value) + " " + unit_text);
   }
 
   std::string key;
@@ -675,7 +674,6 @@ private:
   int min_v, max_v, step_v;
   int value = 0;
   QString unit_text;
-  QString top_text;
   QLabel *label;
 };
 
@@ -759,15 +757,9 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
 
   toggles.append(new ParamControl("CutInSound",
                                   tr("Cut-in Alert Sound"),
-                                  tr("Below the speed set in Cut-in Sound Speed, play one soft tone when a cut-in is detected. Also plays in Quiet Drive. A change takes effect within a second."),
+                                  tr("Play one soft tone when a cut-in is detected, at any speed. Also plays in Quiet Drive. A change takes effect within a second."),
                                   "../assets/icons/road.png",
                                   this));
-
-  toggles.append(new StepParamControl("CutInSoundMaxSpeed",
-                                      tr("Cut-in Sound Speed"),
-                                      tr("The cut-in sound plays only below this speed. Adjustable from 20 to 100 km/h in 5 km/h steps; one more step up is No limit, for any speed. A change takes effect within a second."),
-                                      "../assets/icons/road.png",
-                                      20, 105, 5, 60, "km/h", tr("No limit")));
 
   ParamControl *cut_in_brake_toggle = new ParamControl("CutInBrake",
                                   tr("Cut-in Early Slowdown"),
