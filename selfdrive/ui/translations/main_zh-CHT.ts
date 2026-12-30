@@ -1393,6 +1393,14 @@ Data</source>
         <translation>停車時（例如停紅燈），前車開走而您還沒起步，會發出提示音提醒。此功能只提醒駕駛，不會辨識紅綠燈，也不會讓車輛自動前進。開啟安靜模式時仍會發出聲音。</translation>
     </message>
     <message>
+        <source>Softer Acceleration in Traffic Jams</source>
+        <translation>塞車緩和加速</translation>
+    </message>
+    <message>
+        <source>In stop-and-go traffic, accelerate more gently instead of rushing up to the car in front and then braking. The car follows the average speed of the queue. Only the acceleration is limited: braking and the following distance setting do not change. It does not act when setting off after a red light or once traffic is moving again. The gap in front can be a little larger for a moment.</source>
+        <translation>塞車走走停停時加速放緩，不會衝上去又急煞，會跟著車陣的平均速度走。只限制加速，煞車和跟車距離設定都不變。停紅燈後起步、車流恢復正常時不會作用。跟前車的距離有時會短暫拉大一點。</translation>
+    </message>
+    <message>
         <source>Traffic Light Display</source>
         <translation>紅綠燈顯示（AI 推測）</translation>
     </message>

@@ -166,6 +166,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"road_edge_detection", {PERSISTENT, BOOL, "1"}},
     {"SecondBoot", {PERSISTENT, BOOL}},
     {"SmoothStops", {PERSISTENT, BOOL, "0"}},
+    {"JamSmooth", {PERSISTENT, BOOL, "1"}},
     {"sng_e2e", {PERSISTENT, BOOL}},
     {"StandstillMode", {PERSISTENT, BOOL}},
     {"TimSignals", {PERSISTENT, BOOL, "1"}},

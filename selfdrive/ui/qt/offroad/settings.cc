@@ -849,6 +849,12 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
                                   "../assets/icons/road.png",
                                   this));
 
+  toggles.append(new ParamControl("JamSmooth",
+                                  tr("Softer Acceleration in Traffic Jams"),
+                                  tr("In stop-and-go traffic, accelerate more gently instead of rushing up to the car in front and then braking. The car follows the average speed of the queue. Only the acceleration is limited: braking and the following distance setting do not change. It does not act when setting off after a red light or once traffic is moving again. The gap in front can be a little larger for a moment."),
+                                  "../assets/icons/road.png",
+                                  this));
+
   toggles.append(new ParamControl("NudgelessLaneChange",
                                   tr("Blinker Lane Change"),
                                   tr("Change lanes without the need to nudge the steering wheel first.\nDisabled: Need to nudge the steering wheel to change lanes.\nEnabled: Nudgeless.\nSpeed limit: Normal mode: above 20mph, Enabled Lateral Controls Always On: above 35mph."),

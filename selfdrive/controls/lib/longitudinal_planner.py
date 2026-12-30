@@ -12,6 +12,7 @@ from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
+from openpilot.selfdrive.controls.lib.jam_smoother import JamSmoother
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.top.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerTOP
@@ -81,6 +82,11 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
     self.dynamic_follow = False
     self.dynamic_follow = self.params.get_bool("Dynamic_Follow")
 
+    # softer acceleration in stop-and-go traffic: only ever lowers the upper acceleration limit
+    self.jam_smoother: JamSmoother | None = JamSmoother(self.dt)
+    self.jam_enabled = self.params.get_bool("JamSmooth")
+    self.jam_frame = 0
+
     # StandstillMode
     self.sng_e2e = self.params.get_bool("sng_e2e")
     if self.sng_e2e:
@@ -106,6 +112,21 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
       self.consecutive_red_detections = 0
       self.consecutive_green_detections = 0
       self.CONSECUTIVE_THRESHOLD = 3
+
+  def limit_accel_in_jam(self, sm, v_ego: float, max_accel: float) -> float:
+    self.jam_frame += 1
+    if self.jam_frame % int(2. / self.dt) == 0:
+      self.jam_enabled = self.params.get_bool("JamSmooth")
+    if self.jam_smoother is None:
+      return max_accel
+    try:
+      lead = sm['radarState'].leadOne
+      limit = self.jam_smoother.update(float(max_accel), float(v_ego), bool(lead.status), float(lead.dRel), float(lead.vLead))
+      return min(max_accel, limit) if self.jam_enabled else max_accel
+    except Exception:
+      cloudlog.exception("jam smoother failed, switched off for this drive")
+      self.jam_smoother = None
+      return max_accel
 
   def detect_traffic_light(self, sm, v_ego):
     model_x = sm['modelV2'].position.x
@@ -306,6 +327,8 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
       # Recalculate limit turn according to the new max limit
       steer_angle_without_offset = sm['carState'].steeringAngleDeg - sm['liveParameters'].angleOffsetDeg
       accel_clip = limit_accel_in_turns(v_ego, steer_angle_without_offset, accel_clip, self.CP)
+
+    accel_clip = [accel_clip[0], self.limit_accel_in_jam(sm, v_ego, accel_clip[1])]
 
     if reset_state:
       self.v_desired_filter.x = v_ego
