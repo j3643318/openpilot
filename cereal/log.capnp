@@ -143,6 +143,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     speedLimitActive @104;
     speedLimitChanged @105;
     speedLimitPending @106;
+    radarBlocked @107;
   }
 }
 
@@ -759,6 +760,7 @@ struct RadarState @0x9a185389d6fdd05f {
   cutInSound @17 :Bool;      # true while a cut-in is detected below the speed set for the sound
   leadDepart @18 :Bool;      # the stopped car in front has driven off (chime), true for a moment
   trafficLight @19 :TrafficLight;   # guessed from what the driving model wants to do, for the display only
+  radarBlocked @20 :Bool;    # the radar reports that its view is blocked (rain, dirt): show the notice, true for a few seconds
 
   enum TrafficLight {
     none @0;

@@ -924,6 +924,16 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.NO_ENTRY: NoEntryAlert("雷達錯誤：重新啟動車輛"),
   },
 
+  # the radar reports that its view is getting blocked. Only a notice, the system stays on.
+  # LOWER: it must never cover a warning such as take control, blind spot or lane departure (those are LOW or higher)
+  EventName.radarBlocked: {
+    ET.PERMANENT: Alert(
+      "雷達視線受阻",
+      "請清潔車頭標誌，並自行留意前車距離",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.LOWER, VisualAlert.none, AudibleAlert.prompt, 1.),
+  },
+
   EventName.radarTempUnavailable: {
     ET.SOFT_DISABLE: soft_disable_alert("Radar Temporarily Unavailable"),
     ET.NO_ENTRY: NoEntryAlert("Radar Temporarily Unavailable"),

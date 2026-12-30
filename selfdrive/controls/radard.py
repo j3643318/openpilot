@@ -15,6 +15,7 @@ from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, RadarS
 from openpilot.selfdrive.controls.lib.cut_in_recorder import CutInRecorder
 from openpilot.selfdrive.controls.lib.drive_stats import DriveStats
 from openpilot.selfdrive.controls.lib.lead_depart_monitor import LeadDepartMonitor
+from openpilot.selfdrive.controls.lib.radar_health_monitor import RadarHealthMonitor
 from openpilot.selfdrive.controls.lib.traffic_light_monitor import TrafficLightMonitor
 
 
@@ -255,6 +256,9 @@ class RadarD:
     self.drive_stats: DriveStats | None = None
     self.stats_sm: messaging.SubMaster | None = None
 
+    # the radar's own status: a notice when its view is blocked (rain, dirt), and a per-drive summary. Never disengages.
+    self.radar_health: RadarHealthMonitor | None = RadarHealthMonitor()
+
   def update_drive_stats(self, sm: messaging.SubMaster) -> None:
     if self.drive_stats is None or self.stats_sm is None or not sm.seen['carState']:
       return
@@ -276,6 +280,16 @@ class RadarD:
     except Exception:
       cloudlog.exception("T.O.P drive stats failed, switched off for this drive")
       self.drive_stats = None
+
+  def update_radar_health(self, rr: car.RadarData) -> None:
+    if self.radar_health is None:
+      return
+    try:
+      self.radar_state.radarBlocked = self.radar_health.update(self.current_time, float(self.v_ego), bool(rr.statusSeen), int(rr.status),
+                                                               int(rr.preFault), int(rr.invalidCounter))
+    except Exception:
+      cloudlog.exception("T.O.P radar status check failed, switched off for this drive")
+      self.radar_health = None
 
   def update_lights(self, sm: messaging.SubMaster) -> None:
     try:
@@ -332,6 +346,7 @@ class RadarD:
     self.radar_state.mdMonoTime = sm.logMonoTime['modelV2']
     self.radar_state.radarErrors = rr.errors
     self.radar_state.carStateMonoTime = sm.logMonoTime['carState']
+    self.update_radar_health(rr)
 
     if len(sm['modelV2'].velocity.x):
       model_v_ego = sm['modelV2'].velocity.x[0]
@@ -446,6 +461,8 @@ def main() -> None:
               "跟車距離": {0: "1格", 1: "2格", 2: "3格"}.get(params.get("LongitudinalPersonality"), "?")}
     RD.drive_stats = DriveStats(steer_ratio=CP.steerRatio, wheelbase=CP.wheelbase, cfg=stats_cfg(), cfg_fn=stats_cfg)
     RD.stats_sm = messaging.SubMaster(['carControl', 'controlsState'])
+    if RD.radar_health is not None:
+      RD.drive_stats.d["radar"] = RD.radar_health.stats
   except Exception:
     cloudlog.exception("T.O.P drive stats could not start")
     RD.drive_stats = None

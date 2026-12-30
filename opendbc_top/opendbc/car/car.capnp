@@ -312,6 +312,12 @@ struct RadarData @0x888ad6581cf0aacb {
   errors @3 :Error;
   points @1 :List(RadarPoint);
 
+  # Toyota: the radar's own status message, for display and records only. It is not an error and never disengages.
+  statusSeen @4 :Bool;         # false: this car does not send the message
+  status @5 :UInt8;            # 0: no points (starting up, on some cars also at a standstill), 1: ok, 3: fault
+  preFault @6 :UInt8;          # not 0: the radar's view is getting blocked (rain, snow, dirt)
+  invalidCounter @7 :UInt16;   # rises while the view is blocked
+
   struct Error {
     canError @0 :Bool;
     radarFault @1 :Bool;

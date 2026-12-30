@@ -18,6 +18,9 @@ def _create_radar_can_parser(car_fingerprint):
   msg_b_n = len(RADAR_B_MSGS)
   messages = list(zip(RADAR_A_MSGS + RADAR_B_MSGS, [20] * (msg_a_n + msg_b_n), strict=True))
 
+  # NaN: never counts towards can_valid, so a car that does not send it keeps working as before
+  messages.append(('STATUS_MSG', float('nan')))
+
   return CANParser(DBC[car_fingerprint][Bus.radar], messages, 1)
 
 
@@ -58,6 +61,13 @@ class RadarInterface(RadarInterfaceBase):
     ret = RadarData()
     if not self.rcp.can_valid:
       ret.errors.canError = True
+
+    if self.rcp.ts_nanos['STATUS_MSG']['RADAR_STATUS'] > 0:
+      status = self.rcp.vl['STATUS_MSG']
+      ret.statusSeen = True
+      ret.status = int(status['RADAR_STATUS'])
+      ret.preFault = int(status['RADAR_PRE_FAULT'])
+      ret.invalidCounter = int(status['INVALID_COUNTER'])
 
     for ii in sorted(updated_messages):
       if ii in self.RADAR_A_MSGS:
