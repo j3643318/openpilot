@@ -1405,6 +1405,14 @@ Data</source>
         <translation>紅綠燈顯示（AI 推測）</translation>
     </message>
     <message>
+        <source>Turn Signal Log (background)</source>
+        <translation>隔壁車方向燈（背景記錄）</translation>
+    </message>
+    <message>
+        <source>Watch the turn signals of cars in the next lane with the road camera, and record when they flash and whether the car then cuts in. Used to check how accurate this is before it is used for anything. Record only: nothing on the screen, no sound, and it does not control the car. A change takes effect within a few seconds.</source>
+        <translation>用行車鏡頭看隔壁車道的車有沒有打方向燈，記下閃燈的時間和之後有沒有切進來，先確認判斷準不準。只做記錄：畫面不顯示、沒有聲音，也不會控制車子。切換後幾秒內生效。</translation>
+    </message>
+    <message>
         <source>Show a small traffic light on the right side of the driving screen. The driving model does not report the colour of a light: red means it wants to stop with no car in front, green means it wants to go after such a stop. It stays dark behind another car. It can be wrong: always check the traffic light yourself. Display only: no sound, and it does not control the car.</source>
         <translation>在行車畫面右側顯示小紅綠燈。駕駛模型不會直接告訴我們燈號顏色：前面沒有車、模型卻想停，就亮紅燈；停下後模型想走了，就亮綠燈。跟在前車後面時不會亮。判斷可能有誤，請務必自己看燈號。只有顯示，沒有聲音，也不會控制車輛。</translation>
     </message>

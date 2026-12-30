@@ -788,6 +788,12 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
                                       "../assets/icons/road.png",
                                       20, 60, 5, 60, "km/h"));
 
+  toggles.append(new ParamControl("SideLampLog",
+                                  tr("Turn Signal Log (background)"),
+                                  tr("Watch the turn signals of cars in the next lane with the road camera, and record when they flash and whether the car then cuts in. Used to check how accurate this is before it is used for anything. Record only: nothing on the screen, no sound, and it does not control the car. A change takes effect within a few seconds."),
+                                  "../assets/icons/road.png",
+                                  this));
+
   toggles.append(new ParamControl("OnroadScreenOff",
                                   tr("Driving Screen Off"),
                                   tr("Turn off the device screen to protect the OLED panel after driving starts. It automatically brightens or turns on when a touch or event occurs."),

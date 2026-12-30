@@ -151,6 +151,9 @@ class SelfdriveD(CruiseHelper):
     if self.dp_jetson:
       self.ignored_processes |= {"dmonitoringd", "dmonitoringmodeld", "logmessaged", "loggerd", "tombstoned", "uploader"}
 
+    # T.O.P: background record of other cars' turn signals. Nothing depends on it, so driving goes on if it stops.
+    self.ignored_processes |= {"side_lampd"}
+
     # Determine startup event
     self.startup_event = EventName.startup if build_metadata.openpilot.comma_remote and build_metadata.tested_channel else EventName.startupMaster
     if not car_recognized:

@@ -148,6 +148,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CutInSoundMaxSpeed", {PERSISTENT, INT, "60"}},
     {"LeadDepartAlert", {PERSISTENT, BOOL, "1"}},
     {"TrafficLightDisplay", {PERSISTENT, BOOL, "1"}},
+    {"SideLampLog", {PERSISTENT, BOOL, "1"}},
     {"ScreenDimLevel", {PERSISTENT, INT, "1"}},
     {"ScreenDimOn", {PERSISTENT, BOOL}},
     {"DrivingPersonalitiesUIWheel", {PERSISTENT, BOOL, "1"}},

@@ -9,6 +9,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.cut_in_monitor import R_AWAY_DIST, R_AWAY_V, max_dist
 from openpilot.selfdrive.controls.lib.cut_in_recorder import SIDE_MIN_EGO, now_str, read_events, read_status, log_path
 from openpilot.selfdrive.controls.lib.traffic_light_monitor import light_log_path, report_lines as light_report_lines
+from openpilot.selfdrive.controls.lib.side_lamp_monitor import lamp_log_path, lamp_status, report_lines as lamp_report_lines
 from openpilot.selfdrive.controls.lib.drive_stats import report_lines as drive_report_lines, stats_path
 
 
@@ -205,6 +206,7 @@ def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> st
   lines += ["", "== 系統學到的數值 =="] + _learned(params)
   lines += ["", "== 行車平順度 (最近 6 趟，新的在前) =="] + drive_report_lines(stats_path(path))
   lines += ["", "== 紅綠燈背景試判斷 =="] + light_report_lines(light_log_path(path))
+  lines += ["", "== 隔壁車方向燈背景試判斷 =="] + lamp_report_lines(lamp_log_path(path), lamp_status(path))
   lines += ["", f"== 切入記錄 (最近 {len(events)} 筆) ==",
             f"切入提醒 {len(cut)} 次 (雷達 {by_radar} 次、鏡頭 {len(cut) - by_radar} 次)，其中之後真的成為前車 {hit} 次、沒有成為前車 {len(cut) - hit} 次",
             f"提醒範圍內雷達看到的實際切入 {len(real)} 次，其中有提醒 {real_alerted} 次、沒提醒 {len(real) - real_alerted} 次；"
