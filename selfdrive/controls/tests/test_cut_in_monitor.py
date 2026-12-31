@@ -1,6 +1,6 @@
 import random
 
-from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, NONE, LEFT, RIGHT, MAX_TIME, HOLD_TIME, max_dist
+from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, NONE, LEFT, RIGHT, MAX_TIME, HOLD_TIME, TURN_DEG, TURN_HOLD, max_dist
 
 DT = 0.05
 NO_LEAD = (0.0, 0.0, 0.0)
@@ -185,3 +185,31 @@ class TestCutInMonitor:
   def test_missing_predictions(self):
     m = CutInMonitor()
     assert m.update(0.0, 8.0, []) == NONE
+
+
+def test_own_turn_does_not_look_like_a_cut_in():
+  # 2026-12-31 20:09: right turn at a junction. The car straight ahead swings in from the left because our own nose is turning
+  def swing(t, m, steer, radar=NONE):
+    y = min(-5.0 + 3.0 * t, 0.0)
+    return m.update(t, 8.0, [(0.19, 22.0, y), (0.48, 22.0, y), (0.63, 22.0, y)], radar, steer)
+  ts = [i * DT for i in range(40)]
+  m = CutInMonitor()
+  assert {swing(t, m, 0.0) for t in ts} == {NONE, LEFT}
+  m = CutInMonitor()
+  assert {swing(t, m, 200.0 - 120.0 * t) for t in ts} == {NONE}                   # wheel coming back, still quiet for TURN_HOLD
+  assert m.lead_idx is None and not m.low_speed
+  m = CutInMonitor()
+  assert {swing(t, m, -(TURN_DEG + 1.0)) for t in ts} == {NONE}                   # either direction
+  m = CutInMonitor()
+  assert LEFT in {swing(t, m, TURN_DEG - 5.0) for t in ts}                        # ordinary curves are not affected
+  m = CutInMonitor()
+  assert RIGHT in {swing(t, m, 200.0, RIGHT) for t in ts}                         # the radar version keeps working while turning
+
+  # back to normal once the wheel has been straight for a moment
+  m = CutInMonitor()
+  for i in range(20):
+    m.update(i * DT, 8.0, [NO_LEAD] * 3, NONE, 200.0)
+  t0 = 20 * DT
+  car = [(0.2, 12.0, -2.5), (0.6, 12.0, -2.5), (0.6, 12.0, -2.5)]
+  on = next(i * DT for i in range(100) if m.update(t0 + i * DT, 8.0, car, NONE, 0.0) == LEFT)
+  assert TURN_HOLD <= on < TURN_HOLD + 0.5

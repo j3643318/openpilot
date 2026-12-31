@@ -248,6 +248,7 @@ class CutInRecorder:
           "src": "r" if radar_src else "v",                      # r = 雷達判斷, v = 鏡頭預測
           "side": "L" if side == LEFT else "R",
           "kph": kph,
+          "steer": round(float(radar.get("steer", 0.0))),        # 自己的方向盤角度
           "p": [r2(leads[0][0]), r2(leads[1][0]), r2(leads[2][0])],
           "lead": [r2(p0), r1(x0 - RADAR_TO_CAMERA), r2(y0)],
           "radar_lead": [bool(lead_one.status), r1(lead_one.dRel), r1(lead_one.vRel), bool(lead_one.radar)],
@@ -340,7 +341,7 @@ class CutInRecorder:
           self.last_side_id = tid
           self.last_side = (t, d)
           ev2 = {"type": "side_lead", "side": "L" if off_side > 0 else "R", "kph": kph, "id": int(tid), "d": r1(d), "v": r1(v_lead),
-                 "from": r2(off_side), "dt": r2(t - t_side), "alerted": bool(alerted),
+                 "from": r2(off_side), "dt": r2(t - t_side), "alerted": bool(alerted), "steer": round(float(radar.get("steer", 0.0))),
                  "blinker": bool(t - self.last_blinker_t <= SIDE_WINDOW + 2.0), "cfg": cfg, "fine": self._fine(radar, tid, t)}
           if not alerted:
             ev2["hist"] = self._history(t)

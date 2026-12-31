@@ -2,7 +2,7 @@ import math
 import random
 
 from openpilot.selfdrive.controls.lib.cut_in_monitor import (CutInMonitor, RadarSideMonitor, NONE, LEFT, RIGHT, MAX_TIME, ON_TIME, R_ON_TIME,
-                                                             R_BLINKER_HOLD, RADAR_TO_CAMERA, path_lateral, sideways_move)
+                                                             R_BLINKER_HOLD, RADAR_TO_CAMERA, path_lateral, sideways_move, without_hops)
 
 DT = 0.05
 XS = [0.0, 2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 150.0]
@@ -132,6 +132,41 @@ class TestRadarSideMonitor:
     assert replay(came_in_22m, 22.1, 13.0, 15.1) == {NONE, RIGHT}
     assert replay(came_in_31m, 31.5, 10.8, 9.3) == {NONE, RIGHT}
     assert replay(stayed_16m, 16.0, 8.75, 2.8) == {NONE}
+
+  def test_single_jump_of_the_reflection_point_is_not_a_movement(self):
+    # both recorded at the same junction. 22:05: the reading jumped half a metre within 0.05 s, the car stayed in its lane
+    def replay(fine, d, v_ego, v_lead):
+      m = RadarSideMonitor()
+      return {m.update(10.0 + t, v_ego, [(5, d, off, v_lead - v_ego, v_lead, True)], STRAIGHT, None, -1, False) for t, off in fine}
+    jumped = [(-1.75, -2.57), (-1.7, -2.75), (-1.65, -2.55), (-1.6, -2.56), (-1.55, -2.55), (-1.5, -2.49), (-1.45, -2.49), (-1.4, -2.43),
+              (-1.35, -2.56), (-1.3, -2.5), (-1.25, -2.43), (-1.2, -2.44), (-1.15, -2.51), (-1.1, -2.49), (-1.05, -2.5), (-1.0, -2.59),
+              (-0.95, -2.57), (-0.9, -2.58), (-0.85, -2.71), (-0.8, -2.67), (-0.75, -2.76), (-0.7, -2.87), (-0.65, -2.9), (-0.6, -2.94),
+              (-0.55, -2.76), (-0.5, -2.68), (-0.45, -2.62), (-0.4, -2.65), (-0.35, -2.63), (-0.3, -2.66), (-0.25, -2.67), (-0.2, -2.62),
+              (-0.15, -2.13), (-0.1, -1.98), (-0.05, -1.95), (0.0, -1.89)]
+    came_in = [(-1.19, -2.43), (-1.15, -2.39), (-1.1, -2.4), (-1.05, -2.44), (-1.0, -2.67), (-0.95, -2.66), (-0.9, -2.61), (-0.85, -2.64),
+               (-0.8, -2.65), (-0.75, -2.66), (-0.7, -2.76), (-0.65, -2.7), (-0.6, -2.56), (-0.55, -2.51), (-0.5, -2.45), (-0.45, -2.42),
+               (-0.4, -2.48), (-0.35, -2.41), (-0.3, -2.34), (-0.25, -2.27), (-0.2, -2.27), (-0.15, -2.23), (-0.1, -2.19), (-0.05, -2.24),
+               (0.0, -2.14)]
+    # a car that is already this close to our path: alerts even if the last bit was a jump (22:00, really came in)
+    close = [(-1.75, 1.95), (-1.7, 1.91), (-1.65, 1.9), (-1.6, 1.9), (-1.55, 1.87), (-1.5, 1.88), (-1.45, 1.86), (-1.4, 1.83),
+             (-1.35, 1.88), (-1.3, 1.89), (-1.25, 1.86), (-1.2, 1.87), (-1.15, 1.91), (-1.1, 1.87), (-1.05, 1.85), (-1.0, 1.77),
+             (-0.95, 1.77), (-0.9, 1.78), (-0.85, 1.78), (-0.8, 1.78), (-0.75, 1.79), (-0.7, 1.77), (-0.65, 1.77), (-0.6, 1.67),
+             (-0.55, 1.66), (-0.5, 1.71), (-0.45, 1.71), (-0.4, 1.77), (-0.35, 1.79), (-0.3, 1.34), (-0.25, 1.45), (-0.2, 1.44),
+             (-0.15, 1.34), (-0.1, 1.25), (-0.05, 1.27), (0.0, 1.26)]
+    assert replay(jumped, 22.3, 6.8, 5.4) == {NONE}
+    assert replay(came_in, 8.3, 6.2, 8.5) == {NONE, RIGHT}
+    assert replay(close, 8.0, 10.4, 11.1) == {NONE, LEFT}
+
+  def test_without_hops(self):
+    h = [(0.0, -3.0), (0.05, -2.9), (0.1, -2.4), (0.15, -2.3)]
+    assert [round(o, 2) for _, o in without_hops(h, -2.3)] == [-2.5, -2.4, -2.4, -2.3]      # only the half metre step is taken out
+    assert [round(o, 2) for _, o in without_hops([(t, -o) for t, o in h], 2.3)] == [2.5, 2.4, 2.4, 2.3]
+    gap = [(0.0, 3.0), (0.2, 2.6), (0.25, 2.55)]
+    assert without_hops(gap, 2.55) is gap                                                  # readings missing in between: may well be a real movement
+    steady = [(0.05 * i, 3.0 - 0.05 * i) for i in range(20)]
+    assert without_hops(steady, 2.0) is steady                                             # nothing to take out: the same record
+    away = [(0.0, 2.0), (0.05, 2.6)]
+    assert without_hops(away, 2.6) is away                                                 # a jump away from us never causes an alert anyway
 
   def test_reading_that_swings_back_and_forth(self):
     # +-0.3 m at 1.6 Hz around 2.6 m: every swing towards us looks like a move of 0.6 m at more than 1 m/s.

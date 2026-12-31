@@ -28,6 +28,8 @@ MAX_LAT = 4.0              # [m] 偏離超過這個距離的不看 (隔兩個車
 ON_TIME = 0.25             # [s] 連續符合這麼久才成立
 HOLD_TIME = 0.8            # [s] 條件消失後，提醒再維持這麼久，避免閃爍
 MAX_TIME = 6.0             # [s] 同一次提醒最長持續時間
+TURN_DEG = 60.0            # [度] 自己的方向盤轉超過這麼多 (路口轉彎)，鏡頭版不判斷: 車頭在轉，正前方的車看起來也像從旁邊進來。
+TURN_HOLD = 1.0            # [s] 轉回來以後再等這麼久。雷達版看的是離行進路線的距離，而且轉彎時常有真的切入，所以照常判斷
 
 # ***** 雷達版可以微調的數值 *****
 # 第一版要等 1 秒才亮框，實車記錄顯示亮的時候對方離中心只剩 1.7~2.3 公尺。這一版改成「一有明顯的橫向移動就算」:
@@ -48,6 +50,9 @@ R_SIB_OFF = 1.0            # [m] 左右差這麼多、
 R_SIB_V = 1.0              # [m/s] 速度也一樣的另一個點，視為同一台車
 R_SIB_MOVE = 0.4           # 同一台車的另一個點，同一段時間沒有跟著往中間移動到這個比例: 是反射點在車身上滑動，不是車子靠過來
 R_SIB_IN = 1.6             # [m] 但已經離中心這麼近 (真的壓進來了) 就不管上面這條，照樣提醒
+R_HOP = 0.3                # [m] 一筆 (0.05 秒) 就往中間跳這麼多，是反射點換位置，不是車子在移動: 把這一跳扣掉再判斷一次。
+R_HOP_DT = 0.12            # [s] 兩筆之間隔超過這麼久 (中間漏了幾筆) 就不算跳動，可能是真的在移動
+R_HOP_IN = 1.7             # [m] 已經離中心這麼近就不管上面這條 (用實車紀錄的提醒重播: 真的切入沒有漏也沒有變慢)
 R_PRED_T = 2.0             # [s] 照目前的速度，這麼久之後
 R_PRED_OFF = 1.5           # [m] 會靠到離中心這麼近，才提醒
 R_FAR_DIST = 25.0          # [m] 超過這個距離，至少要觀察半秒以上
@@ -91,6 +96,7 @@ class CutInMonitor:
   def __init__(self, max_speed_kph: float = MAX_SPEED_KPH):
     self.set_speed(max_speed_kph)
     self.last_t: float | None = None
+    self.turn_t = -1e9                  # 最後一次「自己正在轉彎」的時間
     self.reset()
 
   def set_speed(self, max_speed_kph: float) -> None:
@@ -136,8 +142,8 @@ class CutInMonitor:
       return idx, (LEFT if y < 0 else RIGHT)
     return None
 
-  def update(self, t: float, v_ego: float, leads: list[tuple[float, float, float]], radar_side: int = NONE) -> int:
-    """每一筆資料呼叫一次，回傳目前提醒的方向。radar_side: 雷達版這一筆的判斷 (NONE / LEFT / RIGHT)"""
+  def update(self, t: float, v_ego: float, leads: list[tuple[float, float, float]], radar_side: int = NONE, steer_deg: float = 0.0) -> int:
+    """每一筆資料呼叫一次，回傳目前提醒的方向。radar_side: 雷達版這一筆的判斷 (NONE / LEFT / RIGHT)、steer_deg: 方向盤角度"""
     if self.last_t is not None and not (0 <= t - self.last_t <= DATA_GAP):
       self.reset()
     self.last_t = t
@@ -147,7 +153,10 @@ class CutInMonitor:
     # 是否低於提早減速的設定車速
     self.below_set = v_ego < (self.max_speed_off if self.below_set else self.max_speed)
 
-    cand = self.find(v_ego, leads) if self.moving else None
+    if abs(steer_deg) > TURN_DEG:
+      self.turn_t = t
+    turning = 0 <= t - self.turn_t <= TURN_HOLD
+    cand = self.find(v_ego, leads) if self.moving and not turning else None
     if cand is None and self.moving and radar_side in (LEFT, RIGHT):
       cand = (None, radar_side)   # 只有雷達看到: 亮框、響提示音，但 lead_idx 是 None，不會提早減速
     self.lead_idx = None
@@ -243,6 +252,21 @@ def sideways_move(h, off_now: float, min_move: float, min_lag: float, min_rate: 
     if older and min(older) - sign * o_now < R_STEADY * min_move:
       return None
   return best
+
+
+def without_hops(h, off_now: float):
+  """把一筆之內往中間跳 R_HOP 以上的落差扣掉，回傳只剩連續移動的位置記錄。沒有這種跳動就原樣回傳"""
+  sign = 1.0 if off_now > 0 else -1.0
+  pts = list(h)
+  shift = 0.0
+  out = []
+  for i in range(len(pts) - 1, -1, -1):
+    out.append((pts[i][0], pts[i][1] - sign * shift))
+    if i > 0:
+      step = sign * (pts[i - 1][1] - pts[i][1])
+      if step >= R_HOP and pts[i][0] - pts[i - 1][0] <= R_HOP_DT:
+        shift += step
+  return h if shift == 0.0 else out[::-1]
 
 
 def _mean_at(h, t: float) -> float | None:
@@ -360,6 +384,10 @@ class RadarSideMonitor:
           continue
         far_k = max(1.0, d / R_MOVE_DIST)
         mv = sideways_move(h, off, R_MOVE * far_k, 0.5 if d > R_FAR_DIST else 0.0, R_LAT_V * far_k)
+        if mv is not None and abs(off) >= R_HOP_IN:
+          smooth = without_hops(h, off)
+          if smooth is not h:
+            mv = sideways_move(smooth, off, R_MOVE * far_k, 0.5 if d > R_FAR_DIST else 0.0, R_LAT_V * far_k)
         if mv is None:
           continue
         move, rate = mv

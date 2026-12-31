@@ -176,3 +176,62 @@ class TestTracking:
     cfg["NNFF"] = False
     drive(st, 65.0)
     assert read_drives(str(tmp_path / "s.json"))[-1]["cfg"] == {"NNFF": False}
+
+
+class TestBrakeHold:
+  @staticmethod
+  def step(st, t, secs, hold=False, brake=False, gas=False, cruise=False, still=True, fault=False, v=0.0):
+    for i in range(int(round(secs / DT))):
+      st.update(t + i * DT, v, 0.0, 0.0, False, gas, brake, cruise, False, True, None, hold=hold, fault=fault, still=still)
+    return t + secs
+
+  def test_normal_stop(self, tmp_path):
+    st = new(tmp_path)
+    t = self.step(st, 0.0, 1.0, brake=True)
+    t = self.step(st, t, 4.0, hold=True, brake=True)
+    t = self.step(st, t, 30.0, hold=True)
+    t = self.step(st, t, 1.0, gas=True, still=False, v=1.0)
+    ts, secs, foot, why, fault = st.d["hold"][0]
+    assert len(ts) == 8 and abs(secs - 34.0) < 0.2 and abs(foot - 4.0) < 0.2 and why == "gas" and fault == 0
+
+  def test_how_it_ended(self, tmp_path):
+    for kw, want in ((dict(still=False, v=0.3), "roll"), (dict(cruise=True), "cc"), (dict(), "off")):
+      st = new(tmp_path)
+      t = self.step(st, 0.0, 10.0, hold=True)
+      self.step(st, t, 1.0, **kw)
+      assert st.d["hold"][0][3] == want
+
+  def test_fault_during_or_right_after(self, tmp_path):
+    st = new(tmp_path)
+    t = self.step(st, 0.0, 10.0, hold=True)
+    t = self.step(st, t, 2.0, still=False, v=0.3)
+    self.step(st, t, 1.0, fault=True, still=False, v=0.3)
+    assert st.d["hold"][0][3:] == ["roll", 1]
+    st = new(tmp_path)
+    t = self.step(st, 0.0, 10.0, hold=True)
+    t = self.step(st, t, ds.HOLD_AFTER + 1.0, gas=True, still=False, v=5.0)
+    t = self.step(st, t, 1.0, fault=True, still=False, v=5.0)      # much later: something else
+    assert st.d["hold"][0][4] == 0
+    st = new(tmp_path)
+    t = self.step(st, 0.0, 10.0, hold=True, fault=True)
+    self.step(st, t, 1.0, gas=True, still=False)
+    assert st.d["hold"][0][4] == 1
+
+  def test_short_ones_and_the_limit(self, tmp_path):
+    st = new(tmp_path)
+    t = self.step(st, 0.0, 1.0, hold=True)
+    t = self.step(st, t, 1.0, gas=True, still=False)
+    assert st.d["hold"] == []
+    for _ in range(ds.MAX_HOLDS + 5):
+      t = self.step(st, t, 2.5, hold=True)
+      t = self.step(st, t, 0.2, gas=True, still=False)
+    assert len(st.d["hold"]) == ds.MAX_HOLDS
+
+  def test_saved_and_shown(self, tmp_path):
+    st = new(tmp_path)
+    t = self.step(st, 0.0, 10.0, hold=True)
+    self.step(st, t, 60.0, gas=True, still=False, v=20.0)
+    st.save()
+    assert read_drives(st.path)[-1]["hold"][0][1] == 10.0
+    text = "\n".join(report_lines(st.path))
+    assert '"hold":[["' in text and "hold 每次自動煞停維持" in text

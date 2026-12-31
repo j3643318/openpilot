@@ -58,7 +58,8 @@ class Status:
 
   def save(self, stat: dict) -> None:
     self.saved_t = time.monotonic()
-    self.d.update(end=clock(), min=round((self.saved_t - self.t0) / 60, 1), ms=round(self.total / max(1, self.d["frames"]), 1),
+    # 剛開機時系統時鐘還沒校正，所以開始時間用「現在減掉已經過的時間」回推
+    self.d.update(start=clock(self.saved_t - self.t0), end=clock(), min=round((self.saved_t - self.t0) / 60, 1), ms=round(self.total / max(1, self.d["frames"]), 1),
                   stat={k: round(v) for k, v in stat.items()})
     tmp = self.path + ".tmp"
     try:
