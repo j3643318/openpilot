@@ -54,6 +54,19 @@ VIEW_LOW = (0.115, 0.28)   # 往下看到哪裡: 窄角、廣角
 # 廣角鏡頭的角度: 用同時出現在窄角和廣角的 258 台車對出來的 (comma 3，誤差約 2 點)，以 1928 寬為準
 WIDE_FU, WIDE_FV, WIDE_DV = 611.0, 541.0, 14.0
 
+# ***** 晚上的光暈 *****
+# 晚上紅色尾燈的中心過曝，看起來也是橘黃色，方向燈在它旁邊一亮一暗，合起來的點只差一點點。但燈四周的光暈不會騙人:
+# 尾燈的光暈是紅的，方向燈的是橘的，亮和暗差 5 倍以上。所以晚上另外量每個點四周的橘色光暈
+NIGHT = 50.0               # 整張畫面的平均明暗低於這個才量
+GLOW_RB = (85.0, 190.0)    # 光暈的「紅減藍」在這個範圍。再高的是過曝的中心
+GLOW_HUE = (0.33, 0.72)    # (綠減藍) / (紅減藍): 紅色 0 到 0.2，方向燈 0.35 到 0.65
+GLOW_PAD = (24, 8)         # 點。量到燈的邊緣外面多遠: 窄角、廣角 (以 1928 寬為準)
+GLOW_TOP = 0.01            # 比地平線高這麼多的不量: 路燈、招牌
+GLOW_MAX = 40              # 一張最多量幾個 (先量大的)
+GLOW_MIN = (5000.0, 5000.0)  # 一下至少要有這麼多光暈: 窄角、廣角
+SIZE_COST = 0.3            # 配對時，亮度差 e 倍算多遠
+RED_BAR = 0.5              # 光暈不到亮度的這個比例: 是紅色的燈 (整條紅色 LED 尾燈)
+
 # ***** 怎樣算閃燈 *****
 ON_MIN, ON_MAX = 0.15, 0.75        # [s] 一下亮多久
 OFF_MIN = 0.15             # [s] 兩下之間至少暗多久
@@ -179,6 +192,18 @@ def _amber_table() -> np.ndarray:
 TABLE = _amber_table()
 
 
+def _glow_table() -> np.ndarray:
+  """顏色 (V x 256 + U) -> 橘色光暈有多濃。紅色燈的光暈是紅的，過曝的中心 (紅燈、橘燈都一樣是橘黃色) 不算"""
+  cb, cr = np.meshgrid(np.arange(256) - 128.0, np.arange(256) - 128.0)
+  green_blue, red_blue = -2.116 * cb - 0.714 * cr, 1.402 * cr - 1.772 * cb
+  hue = green_blue / np.maximum(red_blue, 1.0)
+  ok = (red_blue >= GLOW_RB[0]) & (red_blue < GLOW_RB[1]) & (hue >= GLOW_HUE[0]) & (hue <= GLOW_HUE[1])
+  return np.where(ok, red_blue - GLOW_RB[0] + 20.0, 0.0).astype(np.uint8).reshape(-1)
+
+
+GLOW = _glow_table()
+
+
 class LampView:
   """一顆鏡頭: 找出畫面裡濃橘色的小點，位置換成角度 (和正前方的夾角的 tan，左為正、上為正)"""
   def __init__(self, width: int, height: int, stride: int, uv_offset: int, focal: float | None = None, wide: bool = False):
@@ -212,8 +237,11 @@ class LampView:
   def at_edge(self, a: float) -> bool:
     return not self.wide and not EDGE < (self.cx - a * self.f) * 1928 / self.w < 1928 - EDGE
 
-  def find(self, buf: np.ndarray) -> list[tuple[float, float, float, int]]:
-    """回傳 [(左右角度, 上下角度, 亮度, 點數)]"""
+  def night(self) -> bool:
+    return self.lum is not None and self.lum < NIGHT
+
+  def find(self, buf: np.ndarray) -> list[tuple[float, float, float, int, float]]:
+    """回傳 [(左右角度, 上下角度, 亮度, 點數, 四周的橘色光暈 (只有晚上量))]"""
     lum = float(buf[:self.stride * self.h:1009].mean())
     self.lum = lum if self.lum is None else self.lum + 0.1 * (lum - self.lum)
     n = self.stride // 2
@@ -242,7 +270,24 @@ class LampView:
     u = 2.0 * np.bincount(lab, light * c) / total + 0.5
     v = 2.0 * (np.bincount(lab, light * r) / total + self.r0) + 0.5
     size = np.bincount(lab)
-    return [((self.cx - x) / self.f, (self.cy - y) / self.fv, w / self.px, k) for x, y, w, k in zip(u.tolist(), v.tolist(), total.tolist(), size.tolist(), strict=True)]
+    glow = self._glow(color.reshape(-1, n), r, c, lab, total, (self.cy - v) / self.fv < GLOW_TOP) if self.night() else [0.0] * len(total)
+    return [((self.cx - x) / self.f, (self.cy - y) / self.fv, w / self.px, k, g) for x, y, w, k, g in
+            zip(u.tolist(), v.tolist(), total.tolist(), size.tolist(), glow, strict=True)]
+
+  def _glow(self, color: np.ndarray, r: np.ndarray, c: np.ndarray, lab: np.ndarray, total: np.ndarray, low: np.ndarray) -> list[float]:
+    """每個點的範圍往外多量一圈，把橘色光暈加起來"""
+    n = len(total)
+    order = np.argsort(lab, kind="stable")
+    start = np.searchsorted(lab[order], np.arange(n))
+    r, c, pad = r[order], c[order], max(2, round(GLOW_PAD[self.wide] * self.w / 1928 / 2))
+    r_lo, r_hi = np.minimum.reduceat(r, start).tolist(), np.maximum.reduceat(r, start).tolist()
+    c_lo, c_hi = np.minimum.reduceat(c, start).tolist(), np.maximum.reduceat(c, start).tolist()
+    out = [0.0] * n
+    for i in np.argsort(np.where(low, -total, 0.0), kind="stable")[:GLOW_MAX].tolist():
+      if low[i]:
+        part = color[max(0, r_lo[i] - pad):r_hi[i] + pad + 1, max(0, c_lo[i] - pad):min(self.w // 2, c_hi[i] + pad + 1)]
+        out[i] = float(GLOW[part].sum(dtype=np.int64)) / self.px
+    return out
 
 
 def _connect(keys: list[int], m: int) -> dict[int, int]:
@@ -272,6 +317,7 @@ class Flash:
     self.t0 = self.t = t
     self.pos = deque([(t, p[0], p[1])], maxlen=6)
     self.light, self.size = p[2], p[3]
+    self.glow = p[4] if len(p) > 4 else 0.0                   # 最亮時四周的橘色光暈
     self.recent = deque([p[2]], maxlen=3)                     # 最近三張的亮度
     self.n = 1                                                # 這盞燈連續第幾下
     self.seen = 1                                             # 看到幾張
@@ -281,12 +327,18 @@ class Flash:
     self.speed = (0.0, 0.0)
     self.edge = False                                         # 碰到畫面邊緣
     self.past: tuple | None = None                            # 上一下最後的 (時間, 左右角度, 上下角度)
+    # 以下 GlowBlinks 用
+    self.rest = False                                         # 這盞燈亮著，但沒有橘色光暈: 方向燈在暗的時候
+    self.last_on: Flash | None = None                         # 同一盞燈上一次有光暈的時候
+    self.core = 0.0                                           # 燈本身多亮 (不看光暈)
+    self.old: Flash | None = None                             # 接在哪一下後面
 
   def add(self, t: float, p: tuple) -> None:
     self.t = t
     self.seen += 1
     self.pos.append((t, p[0], p[1]))
     self.recent.append(p[2])
+    self.glow = max(self.glow, p[4] if len(p) > 4 else 0.0)
     if p[2] > self.light:
       self.light, self.size = p[2], p[3]
     a, b = self.pos[0], self.pos[-1]
@@ -318,6 +370,14 @@ class Blinks:
     self.done: list[Flash] = []
     self.t: float | None = None
 
+  def _far(self, o: Flash, p: tuple, t: float) -> float:
+    """亮起來的點 p 離暗掉的燈 o 該在的位置多遠，小於 1 才可能是同一盞"""
+    x, y = o.at(t)
+    return math.hypot(p[0] - x, p[1] - y) / (JOIN[self.wide][0] + (JOIN[self.wide][1] + JOIN_SPEED * math.hypot(*o.speed)) * (t - o.t))
+
+  def _amber(self, f: Flash) -> bool:
+    return not self.view.night() or f.glow >= RED_BAR * f.light
+
   def step(self, t: float, points: list) -> list[Flash]:
     """回傳這一張剛確認的 (同一盞燈第二下以後，每一下一次)"""
     if self.t is not None and not 0.0 < t - self.t < 0.35:
@@ -341,7 +401,7 @@ class Blinks:
       f.edge = f.edge or self.view.at_edge(p[0])
       keep.append(f)
       if f.seen == 2:
-        if f.n >= 2 and not (f.light >= need and not f.edge and LIGHT_LIKE < f.light / f.before < 1.0 / LIGHT_LIKE):
+        if f.n >= 2 and not (f.light >= need and not f.edge and LIGHT_LIKE < f.light / f.before < 1.0 / LIGHT_LIKE and self._amber(f)):
           f.n = 1                                             # 太暗，或和上一下差太多: 不是同一盞
           f.first = f.second = f.start2 = f.t0
         if f.n >= 2:
@@ -357,14 +417,98 @@ class Blinks:
         gap, period = t - o.t, t - o.t0
         if gap < OFF_MIN or not PERIOD_MIN <= period <= PERIOD_MAX or (o.n >= 2 and abs(period - o.period) > PERIOD_DIFF):
           continue
-        x, y = o.at(t)
-        far = math.hypot(p[0] - x, p[1] - y) / (JOIN[self.wide][0] + (JOIN[self.wide][1] + JOIN_SPEED * math.hypot(*o.speed)) * gap)
+        far = self._far(o, p, t)
         if far < 1.0 and (best is None or far < best[0]):
           best = (far, o)
       if best is not None:
         self.done.remove(best[1])
         f.follow(best[1])
       keep.append(f)
+    self.lit = keep
+    return out
+
+
+class GlowBlinks(Blinks):
+  """晚上用: 跟著燈 (紅色尾燈亮著的時候一直都在)，看它四周的橘色光暈一亮一暗"""
+  def _pair(self, t: float, points: list) -> list[tuple[Flash, tuple | None]]:
+    """這一張的每個點是哪一盞燈: 位置最近，而且燈本身的亮度差不多的先配 (旁邊車身上的小反光才不會搶走)"""
+    cost = []
+    for i, f in enumerate(self.lit):
+      x, y = f.at(t)
+      for j, p in enumerate(points):
+        far = math.hypot(p[0] - x, p[1] - y) / FOLLOW[self.wide]
+        if far <= 1.0:
+          cost.append((far + SIZE_COST * abs(math.log((p[4] + 1.0) / (f.core + 1.0))), i, j))
+    mine: dict[int, int] = {}
+    used = set()
+    for _, i, j in sorted(cost):
+      if i not in mine and j not in used:
+        mine[i] = j
+        used.add(j)
+    return [(f, points[mine[i]] if i in mine else None) for i, f in enumerate(self.lit)]
+
+  def step(self, t: float, points: list) -> list[Flash]:
+    if self.t is not None and not 0.0 < t - self.t < 0.35:
+      self.lit, self.done = [], []
+    self.t = t
+    if not self.view.night():
+      self.lit, self.done = [], []
+      return []
+    need = GLOW_MIN[self.wide]
+    out = []
+    free = sorted(((a, up, glow, size, light) for a, up, light, size, glow in points if up < GLOW_TOP), key=lambda p: -p[4])[:GLOW_MAX]
+    seen = list(free)
+    keep = []
+    prev: dict[int, tuple] = {}
+    for f, p in self._pair(t, free):
+      x, y = f.at(t)
+      same = p is not None
+      fell = same and f.seen >= 2 and p[2] < DIM * f.light
+      if not same or fell or (p[2] >= need and f.jumped(p[2]) and (f.seen >= 2 or f.rest)):
+        if not f.rest and ON_MIN <= f.t - f.t0 + 0.1 <= ON_MAX and f.light >= need and not f.edge and \
+           not any(q[2] >= DIM * f.light and math.hypot(q[0] - x, q[1] - y) < MERGE[self.wide] for q in seen):
+          self.done.append(f)
+          f.last_on = f
+        if same:
+          prev[id(p)] = (f.last_on, fell)
+        continue
+      free.remove(p)
+      f.add(t, p)
+      f.core = p[4]
+      f.edge = f.edge or self.view.at_edge(p[0])
+      keep.append(f)
+      if f.rest:
+        continue
+      if f.seen == 2 and f.n >= 2 and not (f.light >= need and not f.edge and LIGHT_LIKE < f.light / f.before < 1.0 / LIGHT_LIKE):
+        f.n = 1
+        f.first = f.second = f.start2 = f.t0
+        self.done.append(f.old)
+      if f.seen == 2 and f.n >= 2:
+        if f.n == 2:
+          f.second, f.start2 = t, f.t0
+        out.append(f)
+    self.done = [f for f in self.done if t - f.t0 <= PERIOD_MAX + 0.05]
+    for p in sorted(free, key=lambda p: (id(p) not in prev, -p[4])):    # 本來就跟著的燈先接，再來是比較亮的
+      f = Flash(t, p)
+      f.core = p[4]
+      f.edge = self.view.at_edge(p[0])
+      f.last_on, f.rest = prev.get(id(p), (None, False))
+      f.rest = f.rest or p[2] < 0.5 * need
+      keep.append(f)
+      if f.rest:
+        continue
+      best = None
+      for o in self.done:
+        gap, period = t - o.t, t - o.t0
+        if gap < OFF_MIN or not PERIOD_MIN <= period <= PERIOD_MAX or (o.n >= 2 and abs(period - o.period) > PERIOD_DIFF):
+          continue
+        far = 0.0 if o is f.last_on else self._far(o, p, t)
+        if far < 1.0 and (best is None or far < best[0]):
+          best = (far, o)
+      if best is not None:
+        self.done.remove(best[1])
+        f.follow(best[1])
+        f.old = best[1]
     self.lit = keep
     return out
 
@@ -396,7 +540,9 @@ class SideLampMonitor:
     self.alert_t = [-1e9, -1e9]                               # 左右兩邊的紅框最近一次亮起的時間
     self.alert_on = [False, False]
     self.own_t = -1e9                                         # 我自己最近一次變換車道或轉彎
-    self.blinks = [Blinks(v) for v in (self.view, self.wide) if v is not None]    # 窄角、廣角
+    views = [v for v in (self.view, self.wide) if v is not None]                  # 窄角、廣角
+    self.blinks = [Blinks(v) for v in views]
+    self.glows = [GlowBlinks(v) for v in views]
     self.side: list[dict | None] = [None, None]               # 左邊、右邊正在打燈、雷達還沒抓到的車
 
   # ---- 雷達 ----
@@ -471,7 +617,7 @@ class SideLampMonitor:
     points = view.find(buf)
     if not wide:
       self.stat["car_s"] += 0.1 * sum(1 for c in self.cars.values() if abs(c.off) >= MIN_OFF)
-    for f in self.blinks[int(wide)].step(t, points):
+    for f in self.blinks[int(wide)].step(t, points) + self.glows[int(wide)].step(t, points):
       self._flash(f, view, t)
     return len(points)
 

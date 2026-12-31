@@ -11,6 +11,8 @@ from openpilot.selfdrive.controls.lib.side_lamp_monitor import LEFT, RIGHT, RADA
 
 W, H, STRIDE, UV = 1928, 1208, 2048, 2048 * 1216
 AMBER, RED, WHITE = (255, 160, 20), (230, 40, 40), (240, 240, 240)
+HOT_RED = (255, 159, 20)                      # 晚上過曝的紅色尾燈: 中心和方向燈一樣是橘黃色，只有光暈是紅的
+GLOW = {AMBER: (165, 98, 30), HOT_RED: (160, 32, 25)}   # 晚上燈四周的光暈 (2026-12-31 晚上的影像量到的顏色)
 rng = np.random.default_rng(1)
 
 
@@ -25,6 +27,7 @@ class Scene:
     self.base = np.empty(STRIDE * 1216 * 3 // 2, np.uint8)
     self.base[:UV] = 25 if night else 100
     self.base[UV:] = 128
+    self.night = night
     self.view = LampView(W, H, STRIDE, UV)
     self.wide = LampView(W, H, STRIDE, UV, wide=True) if wide else None
     self.out = []
@@ -36,13 +39,19 @@ class Scene:
     """lamps: (離車頭的前方距離, 左右, 高, 顏色[, 寬的一半, 高的一半])"""
     view = view or self.view
     buf = self.base.copy()
-    for d, y, z, rgb, *size in lamps:
+    lamps = list(lamps)
+    halo = [(d, y, z, GLOW[rgb], *(size or (0.11, 0.06)), True) for d, y, z, rgb, *size in lamps if rgb in GLOW] if self.night else []
+    first = next((i for i, x in enumerate(lamps) if x[3] in GLOW), 0)
+    for d, y, z, rgb, *size in lamps[:first] + halo + lamps[first:]:     # 光暈畫在車身上面、燈的下面
       dist = d + RADAR_TO_CAMERA
       if dist < 0.5:
         continue
       u, v = view.cx - view.f * y / dist, view.cy + view.fv * (view.cam_h - z) / dist
-      hw, hh = size or (0.11, 0.06)
+      hw, hh = size[:2] or (0.11, 0.06)
       ru, rv = max(2, int(view.f * hw / dist)), max(2, int(view.fv * hh / dist))
+      if len(size) > 2:
+        pad = 2 if hw < 0.05 else 4 if view.wide else 12                      # 小反光幾乎沒有光暈
+        ru, rv = ru + pad, rv + pad
       u0, u1, v0, v1 = (max(0, int(u - ru)) & ~1, min(W, int(u + ru)) & ~1, max(0, int(v - rv)) & ~1, min(H, int(v + rv)) & ~1)
       if u1 <= u0 or v1 <= v0:
         continue
@@ -149,7 +158,7 @@ def test_red_lamp_sliding_over_the_picture_edge():
   d = 5.0
   edge = s.view.cx / s.view.f * (d + RADAR_TO_CAMERA)
   y = lambda t: edge + 0.7 + 0.22 * math.sin(2 * math.pi * t / 0.8)
-  s.run(8.0, lambda t: [(1, d, y(t), y(t), 20.0)], lambda t: [(d, y(t) - 0.7, 0.9, AMBER)])
+  s.run(8.0, lambda t: [(1, d, y(t), y(t), 20.0)], lambda t: [(d, y(t) - 0.7, 0.9, HOT_RED)])
   assert s.close() == []
 
 
@@ -218,9 +227,64 @@ def test_signal_right_above_a_bright_tail_lamp():
   s = Scene(True)
   on = lambda t: 0.0 if not blink(t, 1.0) else 0.5 if not blink(t - 0.1, 1.0) else 1.0
   s.run(6.0, lambda t: [(1, 14.0, 3.4, 3.4, 20.0)],
-        lambda t: [(14.0, 2.7, 0.86, AMBER, 0.08, 0.05)] + ([(14.0, 2.7, 0.99, AMBER, 0.16 * on(t), 0.09)] if on(t) else []))
+        lambda t: [(14.0, 2.7, 0.86, HOT_RED, 0.08, 0.05)] + ([(14.0, 2.7, 0.99, AMBER, 0.16 * on(t), 0.09)] if on(t) else []))
   (e,) = s.close()
   assert e["lamp"] == "near" and e["n"] >= 5
+
+
+@pytest.mark.parametrize("d", [12.0, 17.0, 26.0])
+def test_signal_inside_a_bright_tail_lamp(d):
+  """2026-12-31 20:00:48、20:09:55、21:35:20 漏掉的三台: 方向燈就在過曝的紅色尾燈裡面，亮起來整塊的亮度只多一點點，只有光暈變橘色"""
+  y = -3.4
+  tail = [(d, y + 0.7, 0.9, HOT_RED, 0.2, 0.09), (d, y - 0.7, 0.9, HOT_RED, 0.2, 0.09)]
+  for side in (0.7, -0.7):
+    s = Scene(True)
+    s.run(6.0, lambda t: [(1, d, y, y, 20.0)], lambda t: body(d, y) + tail + ([(d, y + side, 0.84, AMBER, 0.16, 0.05)] if blink(t, 1.0) else []))
+    (e,) = s.close()
+    assert e["type"] == "lamp" and e["lamp"] == ("near" if side > 0 else "away") and e["n"] >= 6 and 0.6 <= e["ok"] <= 0.9, (d, side, e)
+    # 之前的判斷 (只看亮度) 找不到
+    s = Scene(True)
+    s.mon.glows[0].step = lambda t, points: []
+    s.run(6.0, lambda t: [(1, d, y, y, 20.0)], lambda t: body(d, y) + tail + ([(d, y + side, 0.84, AMBER, 0.16, 0.05)] if blink(t, 1.0) else []))
+    assert not [e for e in s.close() if e["type"] == "lamp"]
+
+
+def test_red_lights_that_flicker():
+  """2026-12-31 19:59:04、21:34:02 誤判: 整條紅色 LED 尾燈，在畫面上忽明忽暗。煞車燈也是"""
+  d, y = 20.0, -3.4
+  for on in (lambda t: blink(t, 0.5), lambda t: rng.random() < 0.5, lambda t: blink(t, 0.5, 1.0, 0.4)):
+    s = Scene(True)
+    s.run(12.0, lambda t: [(1, d, y, y, 20.0)], lambda t: body(d, y) + [(d, y, 0.95, HOT_RED, 0.75, 0.04)] * on(t) + [(d, y + 0.7, 0.95, HOT_RED)])
+    assert not [e for e in s.close() if e["type"] == "lamp"]
+    s = Scene(True)
+    s.run(12.0, lambda t: [(1, d, y, y, 20.0)], lambda t: body(d, y) + [(d, y + 0.7, 0.95, HOT_RED)] * on(t))
+    assert not [e for e in s.close() if e["type"] == "lamp"]
+
+
+def test_small_reflection_does_not_steal_the_lamp():
+  """方向燈亮起來，旁邊的車身上也跟著出現小反光"""
+  s = Scene(True)
+  d, y = 16.0, -3.4
+  s.run(6.0, lambda t: [(1, d, y, y, 20.0)], lambda t: [(d, y + 0.7, 0.9, HOT_RED, 0.2, 0.09)]
+        + ([(d, y + 0.7, 0.84, AMBER, 0.16, 0.05), (d, y + 0.95, 1.0, AMBER, 0.02, 0.02)] if blink(t, 1.0) else []))
+  (e,) = s.close()
+  assert e["lamp"] == "near" and e["n"] >= 6
+
+
+def test_glow_is_only_measured_at_night():
+  for night in (False, True):
+    s = Scene(night)
+    view = s.view
+    pts = view.find(s.frame([(15.0, 3.0, 0.9, AMBER), (15.0, -3.0, 0.9, HOT_RED), (30.0, 1.0, 1.9, AMBER)]))
+    assert len(pts) == 3 and view.night() == night
+    amber, red, high = (min(pts, key=lambda p: abs(p[0] - y / (d + RADAR_TO_CAMERA)))[4] for d, y in ((15.0, 3.0), (15.0, -3.0), (30.0, 1.0)))
+    if night:
+      assert amber > 2 * M.GLOW_MIN[0] and red < 0.1 * amber and high == 0.0      # 比地平線高的 (路燈) 不量
+    else:
+      assert amber == red == high == 0.0
+  # 白天和黃昏之間切換不會留下舊的
+  s.view.lum = 100.0
+  assert s.mon.glows[0].step(1.0, pts) == [] and s.mon.glows[0].lit == []
 
 
 def beside(t, d, y, on):
