@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
 隔壁車方向燈背景試判斷的執行程式 (T.O.P)，判斷方法在 lib/side_lamp_monitor.py。
+窄角和廣角鏡頭輪流看，各 10 張/秒。廣角連不上就只看窄角。
 
 獨立執行，低優先權，只用小核心。只讀資料、只寫自己的記錄檔，不發出任何訊息給其他程式。
 出錯或太慢時自己停下來 (待命，不結束)，不影響駕駛；selfdrived 也把它列在「停掉沒關係」的名單。
@@ -23,7 +24,6 @@ from openpilot.selfdrive.controls.lib.cut_in_monitor import path_lateral
 from openpilot.selfdrive.controls.lib.side_lamp_monitor import RADAR_TO_CAMERA, LampView, SideLampMonitor, clock, lamp_log_path, lamp_status, own_move, \
                                                                   status_file, store
 
-FRAME_SKIP = 2             # 每幾張畫面看一張 (20 -> 10 張/秒)
 CALIB_DT = 30.0            # [s] 每隔多久重讀鏡頭角度
 STATUS_DT = 60.0           # [s] 每隔多久存一次執行狀況
 SLOW_MS, SLOW_N = 45.0, 100  # 連續這麼多次的平均運算時間超過這個值 [毫秒]，這趟就不再判斷
@@ -36,7 +36,7 @@ class Status:
   def __init__(self, path: str | None = None):
     self.path = status_file(path)
     self.old = lamp_status(path)[-(KEEP_DRIVES - 1):]
-    self.d = {"start": clock(), "end": "", "min": 0.0, "frames": 0, "lost": 0, "ms": 0.0, "ms_max": 0.0, "off": "", "stat": {}}
+    self.d = {"start": clock(), "end": "", "min": 0.0, "frames": 0, "wide": 0, "lost": 0, "ms": 0.0, "ms_max": 0.0, "off": "", "stat": {}}
     self.t0 = time.monotonic()
     self.total = 0.0
     self.recent = 0.0
@@ -113,15 +113,26 @@ def moving_myself(md) -> bool:
   return own_move(md.meta.laneChangeState != log.LaneChangeState.off, lane, yaw_rate)
 
 
-def connect(sm) -> VisionIpcClient:
-  """等駕駛模型正常出結果 (表示鏡頭已經穩定) 才連，連上為止"""
+def connect(sm) -> tuple[VisionIpcClient, VisionIpcClient | None]:
+  """等駕駛模型正常出結果 (表示鏡頭已經穩定) 才連。回傳 (窄角, 廣角)，窄角連上為止，廣角連不上就是 None"""
   while True:
     sm.update(200)
     if sm.updated['modelV2'] and sm['modelV2'].frameId > 40:
       client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_ROAD, True)
       if client.connect(False):
-        return client
+        wide = None
+        if VisionStreamType.VISION_STREAM_WIDE_ROAD in VisionIpcClient.available_streams("camerad", False):
+          wide = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_WIDE_ROAD, True)
+          if not wide.connect(False):
+            wide = None
+        return client, wide
       time.sleep(RECONNECT_T)
+
+
+def make_view(client: VisionIpcClient, wide: bool, params: Params) -> LampView:
+  view = LampView(client.width, client.height, client.stride, client.uv_offset, wide=wide)
+  set_calib(view, params)
+  return view
 
 
 def save_event(path: str, e: dict) -> None:
@@ -136,12 +147,11 @@ def run(path: str | None = None) -> None:
   path = path or lamp_log_path()
   sm = messaging.SubMaster(['modelV2', 'radarState', 'liveTracks'])
   status = Status(path)
-  client = connect(sm)
-  view = LampView(client.width, client.height, client.stride, client.uv_offset)
-  set_calib(view, params)
+  client, wide = connect(sm)
+  views = [make_view(client, False, params)] + ([make_view(wide, True, params)] if wide is not None else [])
   calib_t = time.monotonic()
-  mon = SideLampMonitor(view, lambda e: save_event(path, e))
-  cloudlog.warning(f"side_lampd: watching {client.width}x{client.height}")
+  mon = SideLampMonitor(views[0], lambda e: save_event(path, e), views[1] if wide is not None else None)
+  cloudlog.warning(f"side_lampd: watching {client.width}x{client.height}, wide camera: {wide is not None}")
   n = 0
   try:
     while True:
@@ -151,7 +161,9 @@ def run(path: str | None = None) -> None:
           status.d["lost"] += 1
           mon.finish_all()
           time.sleep(RECONNECT_T)
-          client = connect(sm)
+          client, wide = connect(sm)
+          if len(views) == 1:
+            wide = None                                       # 一開始沒有廣角的這趟就不用
         continue
       sm.update(0)
       t0 = time.thread_time()
@@ -162,8 +174,18 @@ def run(path: str | None = None) -> None:
           mon.update_radar(sm.logMonoTime['liveTracks'] * 1e-9, r[0], r[1], (bool(rs.cutInLeft), bool(rs.cutInRight)),
                            moving_myself(sm['modelV2']))
       n += 1
-      if n % FRAME_SKIP == 0 and mon.cars:
-        mon.update_frame(client.timestamp_eof * 1e-9, buf.data)
+      seen = False
+      if n % 2 == 0:
+        if mon.cars:
+          mon.update_frame(client.timestamp_eof * 1e-9, buf.data)
+          seen = True
+      elif wide is not None:                                  # 旁邊的車可能還沒被雷達抓到，所以一直看
+        w = wide.recv(20)
+        if w is not None:
+          mon.update_frame(wide.timestamp_eof * 1e-9, w.data, True)
+          status.d["wide"] += 1
+          seen = True
+      if seen:
         if not status.add((time.thread_time() - t0) * 1e3):
           status.d["off"] = "太慢"
           cloudlog.error("side_lampd: too slow, stopped for this drive")
@@ -171,7 +193,8 @@ def run(path: str | None = None) -> None:
       now = time.monotonic()
       if now - calib_t > CALIB_DT:
         calib_t = now
-        set_calib(view, params)
+        for v in views:
+          set_calib(v, params)
       if now - status.saved_t > STATUS_DT:
         status.save(mon.stat)
   except KeyboardInterrupt:

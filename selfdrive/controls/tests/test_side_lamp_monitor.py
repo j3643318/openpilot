@@ -10,7 +10,7 @@ from openpilot.selfdrive.controls.lib.side_lamp_monitor import LEFT, RIGHT, RADA
                                                                   report_lines, store
 
 W, H, STRIDE, UV = 1928, 1208, 2048, 2048 * 1216
-AMBER, RED, WHITE = (235, 150, 40), (230, 40, 40), (240, 240, 240)
+AMBER, RED, WHITE = (255, 160, 20), (230, 40, 40), (240, 240, 240)
 rng = np.random.default_rng(1)
 
 
@@ -21,24 +21,28 @@ def yuv(rgb):
 
 
 class Scene:
-  def __init__(self, night=False):
+  def __init__(self, night=False, wide=False):
     self.base = np.empty(STRIDE * 1216 * 3 // 2, np.uint8)
     self.base[:UV] = 25 if night else 100
     self.base[UV:] = 128
     self.view = LampView(W, H, STRIDE, UV)
+    self.wide = LampView(W, H, STRIDE, UV, wide=True) if wide else None
     self.out = []
-    self.mon = SideLampMonitor(self.view, self.out.append)
+    self.mon = SideLampMonitor(self.view, self.out.append, self.wide)
     self.t = 100.0
     self.i = 0
 
-  def frame(self, lamps):
-    """lamps: (前方距離, 左右, 高, 顏色[, 寬的一半, 高的一半])"""
+  def frame(self, lamps, view=None):
+    """lamps: (離車頭的前方距離, 左右, 高, 顏色[, 寬的一半, 高的一半])"""
+    view = view or self.view
     buf = self.base.copy()
     for d, y, z, rgb, *size in lamps:
       dist = d + RADAR_TO_CAMERA
-      u, v = self.view.cx - self.view.f * y / dist, self.view.cy + self.view.f * (self.view.cam_h - z) / dist
+      if dist < 0.5:
+        continue
+      u, v = view.cx - view.f * y / dist, view.cy + view.fv * (view.cam_h - z) / dist
       hw, hh = size or (0.11, 0.06)
-      ru, rv = max(2, int(self.view.f * hw / dist)), max(2, int(self.view.f * hh / dist))
+      ru, rv = max(2, int(view.f * hw / dist)), max(2, int(view.fv * hh / dist))
       u0, u1, v0, v1 = (max(0, int(u - ru)) & ~1, min(W, int(u + ru)) & ~1, max(0, int(v - rv)) & ~1, min(H, int(v + rv)) & ~1)
       if u1 <= u0 or v1 <= v0:
         continue
@@ -49,7 +53,7 @@ class Scene:
     return buf
 
   def run(self, secs, cars, lamps, **kw):
-    """cars(t) -> 雷達點, lamps(t) -> 要畫的燈。t 從 0 開始"""
+    """cars(t) -> 雷達點, lamps(t) -> 要畫的燈。t 從 0 開始。窄角、廣角輪流看，和車上一樣"""
     for k in range(int(secs * 20)):
       tt = k * 0.05
       self.t += 0.05
@@ -57,6 +61,8 @@ class Scene:
       self.i += 1
       if self.i % 2 == 0:
         self.mon.update_frame(self.t - 0.05, self.frame(lamps(tt)))
+      elif self.wide is not None:
+        self.mon.update_frame(self.t - 0.05, self.frame(lamps(tt), self.wide), True)
     return self.out
 
   def close(self):
@@ -116,6 +122,10 @@ def test_not_a_signal(night):
     "too fast": lambda t: car_lamps(d, y, left=AMBER if blink(t, 0.5, 0.3) else None),
     "too slow": lambda t: car_lamps(d, y, left=AMBER if blink(t, 0.5, 1.6, 0.3) else None),
     "once": lambda t: car_lamps(d, y, left=AMBER if 1.0 < t < 1.35 else None),
+    "guide lights on the barrier": lambda t: car_lamps(d, y) + ([(d, y + 0.75, 1.4, AMBER)] if blink(t, 0.5, 1.0) else []),
+    "two red lamps running together": lambda t: car_lamps(d, y) + [(d, y + 0.75, 1.02, AMBER), (d, y + 0.75, 0.84, AMBER, 0.05, 0.05)]
+                                                + ([(d, y + 0.75, 0.93, AMBER, 0.05, 0.08)] if blink(t, 0.5) else []),
+    "posts passing by": lambda t: car_lamps(d, y) + ([(12.0 + 12.0 * (1.0 - (t % 1.0)), -3.0, 0.9, AMBER)] if t % 1.0 > 0.6 else []),
     "street lights": lambda t: car_lamps(d, y) + [(40.0, y * 3 + 4.0 * ((t * 1.4 + i) % 3.0), 2.0, AMBER) for i in range(3)],
   }
   for name, lamps in cases.items():
@@ -124,13 +134,23 @@ def test_not_a_signal(night):
     assert not [e for e in s.close() if e["type"] == "lamp"], name
 
 
-def test_noise_is_not_a_signal():
+def test_small_specks_at_night():
   s = Scene(True)
   d, y = 18.0, 3.4
-  spots = [(float(rng.uniform(-1.6, 1.6)), float(rng.uniform(0.5, 1.7))) for _ in range(12)]
+  spots = [(float(rng.uniform(-1.6, 1.6)), float(rng.uniform(0.5, 1.2))) for _ in range(8)]
   s.run(40.0, lambda t: [(1, d, y, y, 20.0)],
-        lambda t: car_lamps(d, y) + [(d, y + a + float(rng.normal(0, 0.2)), b + float(rng.normal(0, 0.1)), AMBER) for a, b in spots if rng.random() < 0.5])
-  assert len([e for e in s.close() if e["type"] == "lamp"]) <= 1
+        lambda t: car_lamps(d, y) + [(d, y + a, b, AMBER, 0.04, 0.02) for a, b in spots if rng.random() < 0.5])
+  assert not [e for e in s.close() if e["type"] == "lamp"]
+
+
+def test_red_lamp_sliding_over_the_picture_edge():
+  """紅色尾燈過曝會變成橘色，在畫面邊緣滑進滑出看起來像在閃"""
+  s = Scene(True)
+  d = 5.0
+  edge = s.view.cx / s.view.f * (d + RADAR_TO_CAMERA)
+  y = lambda t: edge + 0.7 + 0.22 * math.sin(2 * math.pi * t / 0.8)
+  s.run(8.0, lambda t: [(1, d, y(t), y(t), 20.0)], lambda t: [(d, y(t) - 0.7, 0.9, AMBER)])
+  assert s.close() == []
 
 
 def test_cut_in_after_signal():
@@ -178,12 +198,68 @@ def test_radar_jumps_across_the_car(night):
 
 
 def test_sunlit_yellow_car():
-  """黃色的車身在太陽下，燈只比旁邊亮一點"""
+  """黃色的車身在太陽下，燈暗的時候也是橘色的，只是沒那麼濃"""
   s = Scene()
-  taxi = (225, 190, 70)
-  s.run(5.0, lambda t: [(1, 11.0, 3.4, 3.4, 20.0)], lambda t: car_lamps(11.0, 3.4, right=(255, 190, 30) if blink(t, 1.0) else (170, 120, 60), paint=taxi))
+  s.run(5.0, lambda t: [(1, 11.0, 3.4, 3.4, 20.0)], lambda t: car_lamps(11.0, 3.4, right=(255, 190, 30) if blink(t, 1.0) else (170, 120, 45), paint=(220, 180, 100)))
   (e,) = s.close()
   assert e["lamp"] == "near" and e["n"] >= 5
+
+
+def test_lamp_that_never_goes_fully_dark():
+  s = Scene()
+  s.run(5.0, lambda t: [(1, 11.0, 3.4, 3.4, 20.0)],
+        lambda t: car_lamps(11.0, 3.4) + [(11.0, 2.65, 1.0, AMBER, *((0.11, 0.06) if blink(t, 1.0) else (0.03, 0.02)))])
+  (e,) = s.close()
+  assert e["lamp"] == "near" and e["n"] >= 5
+
+
+def test_signal_right_above_a_bright_tail_lamp():
+  """晚上紅色尾燈過曝也是橘色的，方向燈緊鄰在上面，亮起來就連成一塊"""
+  s = Scene(True)
+  on = lambda t: 0.0 if not blink(t, 1.0) else 0.5 if not blink(t - 0.1, 1.0) else 1.0
+  s.run(6.0, lambda t: [(1, 14.0, 3.4, 3.4, 20.0)],
+        lambda t: [(14.0, 2.7, 0.86, AMBER, 0.08, 0.05)] + ([(14.0, 2.7, 0.99, AMBER, 0.16 * on(t), 0.09)] if on(t) else []))
+  (e,) = s.close()
+  assert e["lamp"] == "near" and e["n"] >= 5
+
+
+def beside(t, d, y, on):
+  """並行的車: 後照鏡和車尾的燈一起閃"""
+  return [(d + 2.8, y - math.copysign(0.95, y), 0.95, AMBER, 0.06, 0.03), (d, y - math.copysign(0.75, y), 0.9, AMBER)] if on else []
+
+
+@pytest.mark.parametrize("night", [False, True])
+@pytest.mark.parametrize("side", [1, -1])
+def test_wide_camera_sees_the_signal_first(night, side):
+  """在旁邊就開始打燈，往前超之後雷達才抓到，再切進來"""
+  s = Scene(night, wide=True)
+  d = lambda t: -1.0 if t < 4.0 else -1.0 + 3.0 * (t - 4.0)
+  y = lambda t: side * (3.2 if t < 8.0 else max(0.0, 3.2 - 1.5 * (t - 8.0)))
+  s.run(12.0, lambda t: [(1, d(t), y(t), y(t), 22.0)] if d(t) > 3.0 else [], lambda t: beside(t, d(t), y(t), blink(t, 1.0)))
+  out = s.close()
+  lamp = [e for e in out if e["type"] == "lamp"]
+  assert len(lamp) == 1 and len(out) == 1, out
+  e = lamp[0]
+  assert e["lamp"] == "near" and e["side"] == ("L" if side > 0 else "R") and e["beside"] > 2.0 and e["in"] is not None
+  assert s.mon.stat["beside"] == 0
+  json.dumps(e)
+
+
+def test_beside_and_never_in_front():
+  s = Scene(wide=True)
+  s.run(8.0, lambda t: [], lambda t: beside(t, 0.0, 3.2, 1.0 < t < 4.0 and blink(t, 1.0)))
+  (e,) = s.close()
+  assert e["type"] == "beside" and e["side"] == "L" and e["n"] >= 3 and e["in"] is None and s.mon.stat["beside"] == 1
+  assert 25 <= e["deg"][0] <= 70 and 1.5 < e["y"] < 3.0
+  s = Scene(wide=True)                                        # 一直亮著的
+  s.run(6.0, lambda t: [], lambda t: beside(t, 0.0, 3.2, True))
+  assert s.close() == []
+
+
+def test_wide_picture_without_wide_camera():
+  s = Scene()
+  s.run(3.0, lambda t: [], lambda t: beside(t, 0.0, 3.2, blink(t)))
+  assert s.close() == [] and len(s.mon.blinks) == 1
 
 
 def test_changing_sides_is_two_signals():
@@ -238,14 +314,14 @@ def test_cars_that_are_not_watched():
 
 
 def test_garbage_never_crashes():
-  s = Scene()
+  s = Scene(wide=True)
   junk = [rng.integers(0, 256, s.base.size, dtype=np.uint8) for _ in range(4)]
   for i in range(3000):
     s.t += float(rng.choice([0.05, 0.05, 0.05, 0.3, 2.0, -1.0], p=[0.6, 0.2, 0.1, 0.05, 0.03, 0.02]))
     pts = [(int(rng.integers(0, 12)), float(rng.choice([rng.uniform(-5, 70), math.nan, 1e9, 1e-6])), float(rng.normal(0, 4)), float(rng.normal(0, 4)), float(rng.normal(10, 15)))
            for _ in range(int(rng.integers(0, 40)))]
     s.mon.update_radar(s.t, pts, int(rng.integers(-1, 12)), (bool(rng.random() < 0.2), bool(rng.random() < 0.2)), bool(rng.random() < 0.05))
-    s.mon.update_frame(s.t + float(rng.normal(0, 0.1)), junk[i % 4])
+    s.mon.update_frame(s.t + float(rng.normal(0, 0.1)), junk[i % 4] if i % 3 else s.frame([(8.0, float(rng.normal(0, 3)), 0.9, AMBER)]), bool(i % 2))
   s.close()
   for e in s.out:
     json.dumps(e, allow_nan=False)
@@ -260,6 +336,21 @@ def test_view_geometry():
   assert LampView(1344, 760, 1344, 1344 * 760).f == pytest.approx(1141.5)
   with pytest.raises(ValueError):
     LampView(640, 480, 640, 640 * 480)
+  w = LampView(W, H, STRIDE, UV, wide=True)
+  assert w.cx == 964 and w.cy == 618 and w.f == 611
+
+
+def test_too_much_orange_is_skipped():
+  """隧道的鈉燈: 整片橘色"""
+  v = LampView(W, H, STRIDE, UV)
+  buf = np.full(STRIDE * 1216 * 3 // 2, 128, np.uint8)
+  _, cb, cr = yuv(AMBER)
+  buf[UV::2], buf[UV + 1::2] = cb, cr
+  assert v.find(buf) == [] and v.busy == 1
+  buf[UV:] = 128
+  pts = rng.integers(0, W // 2, 900), rng.integers(v.r0, v.r1, 900)
+  buf[UV + pts[1] * STRIDE + 2 * pts[0]], buf[UV + pts[1] * STRIDE + 2 * pts[0] + 1] = cb, cr
+  assert v.find(buf) == [] and v.busy == 2
 
 
 def test_log_file_and_report(tmp_path):
@@ -274,7 +365,9 @@ def test_log_file_and_report(tmp_path):
   with open(p, "a") as f:
     f.write("{broken\n\x00\n[1]\n")
   st = [{"start": "2026-12-30 19:00:00.0", "min": 60, "stat": {"cars": 2}}, {"off": "太慢"}, {}]
+  store(p, {"type": "beside", "ts": "2026-12-30 20:01:00.0", "side": "R", "n": 5, "in": 6.0, "own": False})
   text = "\n".join(report_lines(p, st))
+  assert "廣角看到旁邊打燈 1 次，其中切進來 1 次" in text
   assert "往我這邊打燈" in text and "1.2 秒" in text and "已停用: 太慢" in text
 
 
@@ -288,7 +381,7 @@ def test_report_lists_the_whole_trip(tmp_path):
   st = [{"start": "2026-12-30 19:59:00.0", "min": 50}, {"start": "2026-12-31 06:59:00.0", "min": 50}, {"start": "2026-12-31 07:50:00.0", "min": 0.5}]
   lines = report_lines(p, st)
   rows = [json.loads(x) for x in lines if x.startswith("{")]
-  assert len(rows) == 130 and rows[0]["ts"] == "07:00:00.0" and "in" not in rows[0] and "ser" not in rows[0] and "ser" in rows[1]
+  assert len(rows) == 130 and rows[0]["ts"] == "07:00:00.0" and "in" not in rows[0] and "ser" not in rows[0] and "ser" not in rows[1]
   assert any("更早的 50 筆" in x for x in lines) and any("這一趟 2026-12-31 06:59:00.0 起 130 筆" in x for x in lines)
   assert sum(map(len, rows and [x for x in lines if x.startswith("{")])) < 130 * 200
   for junk in (None, [], [{}], [{"start": 5, "min": "x", "stat": [1]}]):
