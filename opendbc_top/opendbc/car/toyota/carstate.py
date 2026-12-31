@@ -101,6 +101,10 @@ class CarState(CarStateBase):
     self.reset_brakehold = False
     self.prev_brakePressed = True
     self.slope_angle = 0.0
+    self.brake_force: float | None = None                     # [N] friction brakes, None until the car sends it
+    self.brake_force_min = float('inf')                       # lowest value of the last two updates (the hold message goes out every second one)
+    self.last_brake_force_min = float('inf')
+    self.brake_lights_acc = False
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -332,6 +336,15 @@ class CarState(CarStateBase):
         self.brakehold_condition_counter = 0
       self.prev_brakePressed = ret.brakePressed
 
+      # for the periodic release of the hold (brake_hold_refresh.py)
+      forces = cp.vl_all["BRAKE"]["BRAKE_FORCE"]
+      if len(forces):
+        self.brake_force = float(forces[-1])
+      now_min = float(min(forces)) if len(forces) else float('inf')
+      self.brake_force_min = min(now_min, self.last_brake_force_min)
+      self.last_brake_force_min = now_min
+      self.brake_lights_acc = bool(cp.vl["ESP_CONTROL"]["BRAKE_LIGHTS_ACC"])
+
     # DP: Enable blindspot debug mode once (@arne182)
     # let's keep all the commented out code for easy debug purpose for future.
     if self.toyota_bsm and self.frame > 199:
@@ -383,6 +396,7 @@ class CarState(CarStateBase):
   def get_can_parsers(CP):
     pt_messages = [
       ("BLINKERS_STATE", float('nan')),
+      ("BRAKE", float('nan')),                                # nan: only read when it is there, never a CAN error
     ]
 
     parsers = {
