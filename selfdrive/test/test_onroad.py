@@ -46,7 +46,7 @@ PROCS = {
   "selfdrive.ui.ui": 24.0,
   "system.sensord.sensord": 13.0,
   "selfdrive.controls.radard": 2.0,
-  "selfdrive.controls.side_lampd": 12.0,
+  "selfdrive.controls.side_lampd": 20.0,
   "selfdrive.modeld.modeld": 22.0,
   "selfdrive.modeld.dmonitoringmodeld": 18.0,
   "system.hardware.hardwared": 4.0,

@@ -20,7 +20,8 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.cut_in_monitor import path_lateral
-from openpilot.selfdrive.controls.lib.side_lamp_monitor import RADAR_TO_CAMERA, LampView, SideLampMonitor, clock, lamp_log_path, lamp_status, status_file, store
+from openpilot.selfdrive.controls.lib.side_lamp_monitor import RADAR_TO_CAMERA, LampView, SideLampMonitor, clock, lamp_log_path, lamp_status, own_move, \
+                                                                  status_file, store
 
 FRAME_SKIP = 2             # 每幾張畫面看一張 (20 -> 10 張/秒)
 CALIB_DT = 30.0            # [s] 每隔多久重讀鏡頭角度
@@ -103,6 +104,15 @@ def radar_points(sm) -> tuple[list, int] | None:
   return pts, int(lead.radarTrackId) if lead.status and lead.radar else -1
 
 
+def moving_myself(md) -> bool:
+  """我自己正在變換車道或轉彎"""
+  lane = None
+  if len(md.laneLines) >= 3 and len(md.laneLineProbs) >= 3 and len(md.laneLines[1].y) and len(md.laneLines[2].y):
+    lane = (float(md.laneLines[1].y[0]), float(md.laneLines[2].y[0]), float(md.laneLineProbs[1]), float(md.laneLineProbs[2]))
+  yaw_rate = float(md.orientationRate.z[0]) if len(md.orientationRate.z) else 0.0
+  return own_move(md.meta.laneChangeState != log.LaneChangeState.off, lane, yaw_rate)
+
+
 def connect(sm) -> VisionIpcClient:
   """等駕駛模型正常出結果 (表示鏡頭已經穩定) 才連，連上為止"""
   while True:
@@ -150,7 +160,7 @@ def run(path: str | None = None) -> None:
         r = radar_points(sm)
         if r is not None:
           mon.update_radar(sm.logMonoTime['liveTracks'] * 1e-9, r[0], r[1], (bool(rs.cutInLeft), bool(rs.cutInRight)),
-                           sm['modelV2'].meta.laneChangeState != log.LaneChangeState.off)
+                           moving_myself(sm['modelV2']))
       n += 1
       if n % FRAME_SKIP == 0 and mon.cars:
         mon.update_frame(client.timestamp_eof * 1e-9, buf.data)
