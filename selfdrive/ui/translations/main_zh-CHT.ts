@@ -1409,6 +1409,14 @@ Data</source>
         <translation>旁邊的車剛切進來時，鏡頭有時還認著更前面的車。開啟後，雷達一看到有車已經在你的行進路線中間往前走，就先把它當成前車，提早保持距離。只會多保持距離，不會讓車子加速。停著的車、對向車和隔壁車道的車不算。</translation>
     </message>
     <message>
+        <source>Quick Braking When Too Close</source>
+        <translation>前車急煞快反應</translation>
+    </message>
+    <message>
+        <source>The longer following distances (2 and 3 bars) also brake more gently. With this on, when the car ahead brakes hard, or a slower car cuts in close in front of you, the brakes react as fast as with 1 bar. The following distance does not change, and normal following feels the same.</source>
+        <translation>跟車距離 2 格和 3 格平常煞得比較溫和。開啟後，前車突然急煞、或比你慢的車切到很近的地方時，改用 1 格的反應速度煞車。跟車距離不變，平常跟車的感覺也不變。</translation>
+    </message>
+    <message>
         <source>Traffic Light Display</source>
         <translation>紅綠燈顯示（AI 推測）</translation>
     </message>

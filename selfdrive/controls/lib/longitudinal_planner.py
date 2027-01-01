@@ -9,10 +9,11 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalPlanSource, get_T_FOLLOW, get_STOP_DISTANCE, get_dynamic_follow
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.controls.lib.jam_smoother import JamSmoother
+from openpilot.selfdrive.controls.lib.brake_reaction import ReactiveMpc, jerk_scale
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.top.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerTOP
@@ -75,7 +76,7 @@ def limit_accel_in_turns(v_ego, angle_steers, a_target, CP):
 class LongitudinalPlanner(LongitudinalPlannerTOP):
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL):
     self.CP = CP
-    self.mpc = LongitudinalMpc(CP, dt=dt)
+    self.mpc = ReactiveMpc(CP, dt=dt)
     LongitudinalPlannerTOP.__init__(self, self.CP)
     self.fcw = False
     self.dt = dt
@@ -99,6 +100,9 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
     self.jam_enabled = self.params.get_bool("JamSmooth")
     self.smooth_stops = self.params.get_bool("SmoothStops")
     self.jam_frame = 0
+    # quicker braking when much too close to the car ahead and closing in on it. The following distance itself does not change
+    self.quick_brake = self.params.get_bool("QuickLeadBrake")
+    self.quick_brake_ok = True
 
     # StandstillMode
     self.sng_e2e = self.params.get_bool("sng_e2e")
@@ -131,6 +135,7 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
     if self.jam_frame % int(2. / self.dt) == 0:
       self.jam_enabled = self.params.get_bool("JamSmooth")
       self.smooth_stops = self.params.get_bool("SmoothStops")
+      self.quick_brake = self.params.get_bool("QuickLeadBrake")
     if self.jam_smoother is None:
       return max_accel
     try:
@@ -141,6 +146,19 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
       cloudlog.exception("jam smoother failed, switched off for this drive")
       self.jam_smoother = None
       return max_accel
+
+  def brake_reaction(self, sm, v_ego: float) -> float:
+    if not self.quick_brake or not self.quick_brake_ok:
+      return 1.0
+    try:
+      personality = sm['selfdriveState'].personality
+      t_follow = get_dynamic_follow(v_ego, personality) if self.dynamic_follow else get_T_FOLLOW(personality)
+      scale = jerk_scale(float(v_ego), (sm['radarState'].leadOne, sm['radarState'].leadTwo), personality, float(t_follow), get_STOP_DISTANCE(personality))
+      return scale if 0.0 < scale <= 1.0 else 1.0
+    except Exception:
+      cloudlog.exception("quick brake reaction failed, switched off for this drive")
+      self.quick_brake_ok = False
+      return 1.0
 
   def detect_traffic_light(self, sm, v_ego):
     model_x = sm['modelV2'].position.x
@@ -375,6 +393,7 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
     lead_xv_1 = self.mpc.process_lead(sm['radarState'].leadTwo)
     v_lead0 = lead_xv_0[0,1]
     v_lead1 = lead_xv_1[0,1]
+    self.mpc.jerk_scale = self.brake_reaction(sm, v_ego)
     self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality, v_lead0=v_lead0, v_lead1=v_lead1)
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
     self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality, dynamic_follow=self.dynamic_follow, pitch_rad=pitch_rad)

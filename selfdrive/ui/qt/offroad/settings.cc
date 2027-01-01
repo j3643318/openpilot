@@ -859,6 +859,12 @@ TimpilotPanel::TimpilotPanel(QWidget* parent) : QWidget(parent) {
                                   "../assets/icons/road.png",
                                   this));
 
+  toggles.append(new ParamControl("QuickLeadBrake",
+                                  tr("Quick Braking When Too Close"),
+                                  tr("The longer following distances (2 and 3 bars) also brake more gently. With this on, when the car ahead brakes hard, or a slower car cuts in close in front of you, the brakes react as fast as with 1 bar. The following distance does not change, and normal following feels the same."),
+                                  "../assets/icons/road.png",
+                                  this));
+
   toggles.append(new ParamControl("NudgelessLaneChange",
                                   tr("Blinker Lane Change"),
                                   tr("Change lanes without the need to nudge the steering wheel first.\nDisabled: Need to nudge the steering wheel to change lanes.\nEnabled: Nudgeless.\nSpeed limit: Normal mode: above 20mph, Enabled Lateral Controls Always On: above 35mph."),

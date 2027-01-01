@@ -502,7 +502,8 @@ def main() -> None:
     params = Params()
 
     def stats_cfg() -> dict:
-      return {"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"), "塞車緩和": params.get_bool("JamSmooth"), "雷達先認前車": params.get_bool("RadarPathLead"), "實驗模式": params.get_bool("ExperimentalMode"),
+      return {"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"), "塞車緩和": params.get_bool("JamSmooth"), "雷達先認前車": params.get_bool("RadarPathLead"), "急煞快反應": params.get_bool("QuickLeadBrake"),
+              "實驗模式": params.get_bool("ExperimentalMode"),
               "加速模式": {0: "Sport", 1: "普通", 2: "Eco", 3: "預設"}.get(params.get("AccelPersonality"), "預設"),
               "跟車距離": {0: "1格", 1: "2格", 2: "3格"}.get(params.get("LongitudinalPersonality"), "?")}
     from opendbc.car.toyota.values import ToyotaFlags
