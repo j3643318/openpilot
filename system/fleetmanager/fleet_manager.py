@@ -47,7 +47,7 @@ def top_data():
   # the page lists the raw data of the latest events only (easier to copy on a phone), the downloaded file has all of it
   download = bool(request.args.get("download"))
   headers = {"Content-Disposition": "attachment; filename=top_data.txt"} if download else {}
-  return Response(build_report(raw=150 if download else 40), mimetype="text/plain", headers=headers)
+  return Response(build_report(raw=150 if download else 16), mimetype="text/plain", headers=headers)
 
 @app.errorhandler(500)
 def internal_error(exception):

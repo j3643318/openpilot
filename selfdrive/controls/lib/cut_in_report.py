@@ -213,7 +213,7 @@ def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> st
             f"沒有 {sum(1 for e in t_cut if not e.get('became_lead'))} 次)；範圍內實際切入 {len(t_real)} 次 "
             f"(有提醒 {sum(1 for e in t_real if e.get('alerted'))} 次、沒提醒 {sum(1 for e in t_real if not e.get('alerted'))} 次)"]
   lines += [_event_line(i + 1, e) for i, e in enumerate(events)] or ["(還沒有記錄)"]
-  shown = _pick_raw(events, raw)
-  lines += ["", f"== 原始資料 ({len(shown)} 筆，切入提醒和漏報優先) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]
+  shown = _pick_raw(events, raw)[::-1]   # 新的在前: 手機複製到後面被截掉的話，少的是舊的
+  lines += ["", f"== 原始資料 ({len(shown)} 筆，切入提醒和漏報優先，新的在前) =="] + [json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in shown]
   lines += ["", "記錄檔: " + (path or log_path())]
   return "\n".join(lines) + "\n"

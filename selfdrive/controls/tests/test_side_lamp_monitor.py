@@ -367,6 +367,77 @@ def test_lamp_belongs_to_the_closer_car():
   assert len(out) == 1 and out[0]["d"] == 9.0
 
 
+@pytest.mark.parametrize("side", [1, -1])
+def test_radar_point_far_from_the_middle_of_the_car(side):
+  """雷達量到的點偏了 1.1 公尺 (2026-01-01 19:13 左轉的車): 晚上看畫面裡另一盞尾燈在哪一邊，左右不能弄反"""
+  for near in (True, False):
+    for shift in (1.1, -1.1):
+      s = Scene(True)
+      y = 3.4 * side
+      inner = "right" if side > 0 else "left"
+      outer = "left" if side > 0 else "right"
+      s.run(5.0, lambda t: [(1, 14.0, y + shift, y + shift, 20.0)], lambda t: car_lamps(14.0, y, **{inner if near else outer: AMBER if blink(t, 1.0) else None}))
+      out = s.close()
+      assert all(e["lamp"] == ("near" if near else "away") for e in out), (near, shift, out)
+      assert len(out) == 1 or abs(y + shift - (y + (-0.75 if near == (side > 0) else 0.75))) > M.SPOT_S[1]   # 偏太多的那一邊找不到是誰的
+
+
+def test_lamp_of_a_farther_car_beside_a_nearer_one():
+  """前面那台車的左燈從近的車右邊露出來 (2026-01-01 19:15): 算遠的那台，不是近的那台"""
+  s = Scene(True)
+  near_d, far_d, y = 12.0, 22.0, 3.4
+  far_y = (y - 1.0) / (near_d + RADAR_TO_CAMERA) * (far_d + RADAR_TO_CAMERA) - 0.75       # 左燈在近的車右邊緣外面一點
+  s.run(5.0, lambda t: [(1, near_d, y, y, 20.0), (2, far_d, far_y, far_y, 20.0)],
+        lambda t: car_lamps(far_d, far_y, left=AMBER if blink(t, 1.0) else None) + car_lamps(near_d, y))
+  out = s.close()
+  assert len(out) == 1 and out[0]["d"] == far_d and out[0]["lamp"] == "away", out
+
+
+def test_other_lamp():
+  def ask(left, right, lamps, night=True, d=14.0, y=0.0):
+    s = Scene(night)
+    s.view.find(s.frame(lamps))
+    a = lambda off: (y + off) / (d + RADAR_TO_CAMERA)
+    up = (0.9 - s.view.cam_h) / (d + RADAR_TO_CAMERA)
+    assert (s.view.other_lamp(a(0.75), up, d + RADAR_TO_CAMERA), s.view.other_lamp(a(-0.75), up, d + RADAR_TO_CAMERA)) == (left, right)
+  glow = [(14.0, 0.0, 1.0, AMBER)]                            # 要有橘色的點才會往下看
+  car = [(14.0, 0.75, 0.9, RED), (14.0, -0.75, 0.9, RED)]
+  ask(LEFT, RIGHT, glow + car)
+  ask(None, None, glow + car, night=False)                    # 白天照雷達的
+  ask(None, None, glow)                                       # 沒有紅色的燈
+  ask(None, None, glow + car + [(14.0, 2.0, 0.9, RED), (14.0, -2.0, 0.9, RED)])   # 兩邊都有，看不出來
+  s = Scene(True)
+  s.mon.update_frame(100.0, s.frame(glow + car))
+  assert s.view.color is None and s.view.other_lamp(0.0, 0.0, 15.0) is None        # 畫面的記憶體處理完就要放掉
+  for a, up, d in ((9.0, 9.0, 15.0), (-9.0, -9.0, 15.0), (0.0, 0.0, 500.0), (0.0, 0.0, 1.0)):
+    s.view.find(s.frame(glow + car))
+    s.view.other_lamp(a, up, d)
+
+
+def test_faint_flash_on_the_other_side_is_not_this_car():
+  """正在打燈的車，另一邊也有很小很暗的閃光 (後面別台車的燈): 不能變成往另一邊打燈或雙黃燈"""
+  s = Scene(True)
+  faint = lambda t: [(14.0, 3.4 + 0.75, 0.9, AMBER, 0.05, 0.03)] if blink(t, 3.0, 0.8) else []
+  s.run(6.0, lambda t: [(1, 14.0, 3.4, 3.4, 20.0)], lambda t: car_lamps(14.0, 3.4, right=AMBER if blink(t, 1.0) else None) + faint(t))
+  assert [e["lamp"] for e in s.close()] == ["near"]
+
+
+def test_standing_at_a_red_light():
+  """我停著等紅燈，橫向來的車轉進我前面: 不算切進來；看到的方向燈另外標記"""
+  pos = lambda t: -3.4 if t < 2.0 else min(0.0, -3.4 + 1.2 * (t - 2.0))
+  s = Scene()
+  s.run(6.0, lambda t: [(1, 15.0, pos(t), pos(t), 20.0)], lambda t: car_lamps(15.0, pos(t)), still=True)
+  assert s.close() == [] and s.mon.stat["in"] == 0 and s.mon.stat["own"] == 1
+  for still in (True, False):
+    s = Scene()
+    s.run(4.0, lambda t: [(1, 15.0, 3.4, 3.4, 20.0)], lambda t: car_lamps(15.0, 3.4, right=AMBER if blink(t, 0.5) else None), still=still)
+    (e,) = s.close()
+    assert e["still"] is still and ("我停著的時候看到 1 次" in M._counts([e])) is still and M._counts([e]).startswith(f"往我這邊打燈 {int(not still)} 次")
+  from types import SimpleNamespace as NS
+  from openpilot.selfdrive.controls.side_lampd import standing
+  assert standing(NS(velocity=NS(x=[0.1, 3.0]))) and not standing(NS(velocity=NS(x=[1.5]))) and not standing(NS(velocity=NS(x=[])))
+
+
 def test_lamp_of_a_car_that_is_not_watched():
   """前車 (正前方，沒在看) 打燈，光落在隔壁遠一點那台車的小圖裡: 不能算在隔壁車身上"""
   s = Scene(True)

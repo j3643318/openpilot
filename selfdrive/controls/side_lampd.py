@@ -27,6 +27,7 @@ from openpilot.selfdrive.controls.lib.side_lamp_monitor import RADAR_TO_CAMERA, 
 CALIB_DT = 30.0            # [s] 每隔多久重讀鏡頭角度
 STATUS_DT = 60.0           # [s] 每隔多久存一次執行狀況
 SLOW_MS, SLOW_N = 45.0, 100  # 連續這麼多次的平均運算時間超過這個值 [毫秒]，這趟就不再判斷
+STANDING_V = 0.5           # [m/s] 我的車速低於這個就是停著
 RECONNECT_T = 10.0         # [s] 鏡頭中斷後，隔多久才再連一次
 KEEP_DRIVES = 6
 
@@ -114,6 +115,11 @@ def moving_myself(md) -> bool:
   return own_move(md.meta.laneChangeState != log.LaneChangeState.off, lane, yaw_rate)
 
 
+def standing(md) -> bool:
+  """我停著"""
+  return len(md.velocity.x) > 0 and float(md.velocity.x[0]) < STANDING_V
+
+
 def connect(sm) -> tuple[VisionIpcClient, VisionIpcClient | None]:
   """等駕駛模型正常出結果 (表示鏡頭已經穩定) 才連。回傳 (窄角, 廣角)，窄角連上為止，廣角連不上就是 None"""
   while True:
@@ -173,7 +179,7 @@ def run(path: str | None = None) -> None:
         r = radar_points(sm)
         if r is not None:
           mon.update_radar(sm.logMonoTime['liveTracks'] * 1e-9, r[0], r[1], (bool(rs.cutInLeft), bool(rs.cutInRight)),
-                           moving_myself(sm['modelV2']))
+                           moving_myself(sm['modelV2']), standing(sm['modelV2']))
       n += 1
       seen = False
       if n % 2 == 0:

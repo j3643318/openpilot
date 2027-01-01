@@ -65,6 +65,14 @@ GLOW_TOP = 0.01            # 比地平線高這麼多的不量: 路燈、招牌
 GLOW_MAX = 40              # 一張最多量幾個 (先量大的)
 GLOW_MIN = (5000.0, 5000.0)  # 一下至少要有這麼多光暈: 窄角、廣角
 SIZE_COST = 0.3            # 配對時，亮度差 e 倍算多遠
+# 雷達量到的點常常不在車子正中間 (偏到 0.5 公尺以上)，光靠它會把左燈當成右燈。晚上改看畫面: 同一台車另一邊的紅色尾燈在哪一邊
+PAIR_S = (0.55, 1.75)      # [m] 在燈的左右兩邊，這個範圍內找紅色的光
+PAIR_Z = 0.3               # [m] 高度差這麼多以內
+PAIR_RED = 70.0            # 「紅減藍」超過這個，而且不是橘色的才算
+PAIR_MIN = 12              # 點 (彩色的一點是 2 x 2)。至少要有這麼多
+PAIR_FIT = 0.15            # 和畫面合不合，差這麼多 (選是哪一台車的燈的時候)
+PAIR_SURE = 0.45           # [m] 離雷達的點這麼遠，左右還和畫面相反，才算不合 (雷達的點會偏)
+PAIR_RATIO = 2.5           # 一邊是另一邊的這麼多倍才算數，否則照雷達的
 RED_BAR = 0.5              # 光暈不到亮度的這個比例: 是紅色的燈 (整條紅色 LED 尾燈)
 
 # ***** 怎樣算閃燈 *****
@@ -88,8 +96,11 @@ SPOT_S = (0.2, 1.45)       # [m] 燈離那台車的正中間這麼遠
 SPOT_Z = (0.4, 1.25)       # [m] 燈離地這麼高
 LAMP_S, LAMP_Z = 0.72, 0.9 # [m] 一般車的燈大約在這裡
 BELOW = -0.002             # 燈要比鏡頭低 (上下角度小於這個)。國道護欄上的濃霧誘導燈也是每秒閃一下，但裝得比鏡頭高
+OTHER_LIGHT = 0.25         # 同一台車左右兩盞燈，亮度不會差到 4 倍
 STAY_S, STAY_Z = 0.7, 0.35 # [m] 兩下在車身上的位置最多差這麼多。路邊的燈不會跟著車子走
 BODY = 1.15                # [m] 比較近的車，左右這個範圍內會擋住後面的東西
+EDGE_S = 0.85              # [m] 但已經在它的邊緣外面這麼遠，
+EDGE_FIT = 0.1             # [m] 而且明顯比較像後面那台車的燈: 是從它旁邊露出來的，算後面那台的
 BODY_Z = 1.8               # [m] 高度也一樣
 SMOOTH = 0.1               # 雷達的左右位置每次更新這麼多比例 (讀數會在車尾左右跳)
 
@@ -205,6 +216,16 @@ def _glow_table() -> np.ndarray:
 GLOW = _glow_table()
 
 
+def _red_table() -> np.ndarray:
+  """顏色 (V x 256 + U) -> 是不是紅色的燈。過曝的中心變成橘色，和方向燈分不出來，所以只算周圍紅色的部分"""
+  cb, cr = np.meshgrid(np.arange(256) - 128.0, np.arange(256) - 128.0)
+  green_blue, red_blue = -2.116 * cb - 0.714 * cr, 1.402 * cr - 1.772 * cb
+  return ((red_blue >= PAIR_RED) & (green_blue < 0.25 * red_blue)).reshape(-1)
+
+
+RED_LIGHT = _red_table()
+
+
 class LampView:
   """一顆鏡頭: 找出畫面裡濃橘色的小點，位置換成角度 (和正前方的夾角的 tan，左為正、上為正)"""
   def __init__(self, width: int, height: int, stride: int, uv_offset: int, focal: float | None = None, wide: bool = False):
@@ -226,6 +247,7 @@ class LampView:
     self.block = BLOCK if self.px > 0.2 else 1
     self.busy = 0                                             # 濃橘色太多而沒看的張數
     self.lum: float | None = None                             # 整張畫面的平均明暗
+    self.color: np.ndarray | None = None                      # 這一張的顏色 (只在處理這一張的時候有)
     self.set_calib(0.0, 0.0)
 
   def set_calib(self, pitch: float, yaw: float, cam_height: float = 1.22) -> None:
@@ -248,6 +270,7 @@ class LampView:
     n = self.stride // 2
     a = self.uv + self.r0 * self.stride
     color = buf[a:a + (self.r1 - self.r0) * self.stride].view(np.uint16)
+    self.color = color.reshape(-1, n)
     amber = TABLE[color]
     hit = np.flatnonzero(amber >= AMBER - AMBER_0)
     if not len(hit):
@@ -274,6 +297,22 @@ class LampView:
     glow = self._glow(color.reshape(-1, n), r, c, lab, total, (self.cy - v) / self.fv < GLOW_TOP) if self.night() else [0.0] * len(total)
     return [((self.cx - x) / self.f, (self.cy - y) / self.fv, w / self.px, k, g) for x, y, w, k, g in
             zip(u.tolist(), v.tolist(), total.tolist(), size.tolist(), glow, strict=True)]
+
+  def other_lamp(self, a: float, up: float, dist: float) -> int | None:
+    """
+    晚上: 在 dist 公尺遠、角度 (a, up) 的燈，同一台車的另一盞尾燈在它的右邊還是左邊。
+    在右邊，這盞就是車子的左燈 (LEFT)；在左邊就是右燈 (RIGHT)；兩邊都有或都沒有就是 None
+    """
+    if self.color is None or not self.night():
+      return None
+    x, y = (self.cx - a * self.f) / 2, (self.cy - up * self.fv) / 2 - self.r0
+    k = self.f / dist / 2
+    top, bottom = max(0, round(y - PAIR_Z * k)), round(y + PAIR_Z * k) + 1
+    near, far = PAIR_S[0] * k, PAIR_S[1] * k
+    red = [int(RED_LIGHT[self.color[top:bottom, max(0, round(lo)):max(0, round(hi))]].sum()) for lo, hi in ((x - far, x - near), (x + near, x + far))]
+    if max(red) < PAIR_MIN or max(red) < PAIR_RATIO * min(red):
+      return None
+    return LEFT if red[1] > red[0] else RIGHT
 
   def _glow(self, color: np.ndarray, r: np.ndarray, c: np.ndarray, lab: np.ndarray, total: np.ndarray, low: np.ndarray) -> list[float]:
     """每個點的範圍往外多量一圈，把橘色光暈加起來"""
@@ -541,6 +580,7 @@ class SideLampMonitor:
     self.alert_t = [-1e9, -1e9]                               # 左右兩邊的紅框最近一次亮起的時間
     self.alert_on = [False, False]
     self.alert_end = [-1e9, -1e9]                             # 紅框上次關掉的時間
+    self.still = False                                        # 我停著
     self.own_t = -1e9                                         # 我自己最近一次變換車道或轉彎
     views = [v for v in (self.view, self.wide) if v is not None]                  # 窄角、廣角
     self.blinks = [Blinks(v) for v in views]
@@ -548,12 +588,13 @@ class SideLampMonitor:
     self.side: list[dict | None] = [None, None]               # 左邊、右邊正在打燈、雷達還沒抓到的車
 
   # ---- 雷達 ----
-  def update_radar(self, t: float, pts: list, lead_id: int = -1, alert=(False, False), own: bool = False) -> None:
-    """pts: (編號, 前方距離, 左右位置 (左為正，相對車身), 離行進路線中心 (左為正), 對方車速)。own: 我自己正在變換車道或轉彎"""
+  def update_radar(self, t: float, pts: list, lead_id: int = -1, alert=(False, False), own: bool = False, still: bool = False) -> None:
+    """pts: (編號, 前方距離, 左右位置 (左為正，相對車身), 離行進路線中心 (左為正), 對方車速)。own: 我自己正在變換車道或轉彎、still: 我停著"""
     if self.last_t is not None and not 0.0 <= t - self.last_t <= DATA_GAP:
       self.finish_all()
       self.reset()
     self.last_t = t
+    self.still = still
     if own:
       self.own_t = t
     self.pts = [p for p in pts if all(map(math.isfinite, p[1:]))]
@@ -623,24 +664,29 @@ class SideLampMonitor:
       self.stat["car_s"] += 0.1 * sum(1 for c in self.cars.values() if abs(c.off) >= MIN_OFF)
     for f in self.blinks[int(wide)].step(t, points) + self.glows[int(wide)].step(t, points):
       self._flash(f, view, t)
+    view.color = None
     return len(points)
 
-  def _whose(self, a: float, up: float) -> tuple[int, float, float] | None:
+  def _whose(self, a: float, up: float, view: LampView) -> tuple[int, float, float] | None:
     """(左右角度, 上下角度) 的燈是誰的: 回傳 (雷達編號, 離車子正中間幾公尺 (左為正), 高度)"""
     best = None
-    front = 1e9                                               # 擋在這個方向上最近的車
+    front, fit = 1e9, 9.0                                     # 擋在這個方向上最近的車，和這個位置像不像它的燈 (越小越像)
     for tid, d, _, _, v in self.pts:
       if v < MIN_V_KEEP and tid not in self.cars:             # 路邊的東西
         continue
       dist = d + RADAR_TO_CAMERA
       s, z = a * dist - self.avg_y[tid], self.view.cam_h + up * dist
-      if abs(s) < BODY and 0.2 < z < BODY_Z:
-        front = min(front, d)
+      cost = abs(abs(s) - LAMP_S) + 0.5 * abs(z - LAMP_Z)
+      if abs(s) < 1.6:
+        pair = view.other_lamp(a, up, dist)                   # 晚上: 畫面裡另一盞尾燈的位置，和這台車合不合
+        if pair is not None and (pair == (LEFT if s > 0 else RIGHT) or abs(s) > PAIR_SURE):
+          cost += -PAIR_FIT if pair == (LEFT if s > 0 else RIGHT) else PAIR_FIT
+      if abs(s) < BODY and 0.2 < z < BODY_Z and d < front:
+        front, fit = d, cost if abs(s) > EDGE_S else 0.0
       if SPOT_S[0] <= abs(s) <= SPOT_S[1] and SPOT_Z[0] <= z <= SPOT_Z[1]:
-        cost = abs(abs(s) - LAMP_S) + 0.5 * abs(z - LAMP_Z)
         if best is None or cost < best[0]:
           best = (cost, tid, s, z, d)
-    if best is None or best[4] > front + 1.0:                 # 被比較近的車擋住: 應該是那台的，但位置不像燈
+    if best is None or (best[4] > front + 1.0 and best[0] > fit - EDGE_FIT):   # 被比較近的車擋住: 應該是那台的，但位置不像燈
       near = [p for p in self.pts if p[1] == front]
       if best is None or not near:
         return None
@@ -653,7 +699,7 @@ class SideLampMonitor:
     _, a, up = f.pos[-1]
     if up > BELOW:
       return
-    who = self._whose(a, up)
+    who = self._whose(a, up, view)
     c = self.cars.get(who[0]) if who is not None else None
     if c is None:
       if who is None and view.wide:
@@ -664,10 +710,14 @@ class SideLampMonitor:
     s, z = who[1], who[2]
     if not self._watching(c) or not self._stays(c, f.past, s, z):
       return
-    side = LEFT if s > 0 else RIGHT
+    side = view.other_lamp(a, up, c.d + RADAR_TO_CAMERA)      # 晚上看畫面，看不出來才照雷達的位置
+    if side is None:
+      side = LEFT if s > 0 else RIGHT
+    e = c.ep
+    if e is not None and side != e["lamp"] and f.light < OTHER_LIGHT * e["light"]:    # 正在打燈的車，另一邊又很暗地閃: 旁邊或後面別台車的燈
+      return
     c.lit[side] = f.t0
     both = abs(c.lit[LEFT] - c.lit[RIGHT]) < BOTH_DT
-    e = c.ep
     if e is not None and f.t0 <= e["last"] + 0.3:             # 同一下 (另一顆鏡頭、或雙黃燈的另一邊)
       e["both"] += both
       if side == e["lamp"]:
@@ -679,12 +729,14 @@ class SideLampMonitor:
     if e is not None:
       e["n"] += 1
       e["last"] = f.t0
+      e["light"] = max(e["light"], f.light)
       e["both"] += both
       return
     if self._same_car_open(c, f.first):
       return
     where = LEFT if c.off > 0 else RIGHT
-    c.ep = {"spot": s, "first": f.first, "second": f.second, "start2": f.start2, "last": f.t0, "n": f.n, "lamp": side, "both": int(both),
+    c.ep = {"light": f.light, "still": self.still, "spot": s, "first": f.first, "second": f.second,
+            "start2": f.start2, "last": f.t0, "n": f.n, "lamp": side, "both": int(both),
             "side": where, "d": c.d, "off": c.off, "v": c.v, "min_off": abs(c.off), "in_t": None, "lead": False, "wide": view.wide,
             "q": [round(f.light), f.size, round(z, 2), round(f.period, 2), round(f.on, 2)]}
     b = self.side[where]
@@ -773,7 +825,7 @@ class SideLampMonitor:
     if self._same_car_open(c, t) or any(o is not c and o.in_done and abs(o.d - c.d) < SAME_D and abs(o.v - c.v) < SAME_V for o in self.cars.values()):
       return
     alert = t - self.alert_t[side] < 5.0
-    if t - self.own_t < OWN_T or (c.v < SLOW_IN and not alert):
+    if t - self.own_t < OWN_T or self.still or (c.v < SLOW_IN and not alert):    # 我停著等紅燈: 是橫向來的車轉進來
       self.stat["own"] += 1
       return
     self.stat["in"] += 1
@@ -818,7 +870,7 @@ class SideLampMonitor:
                "in": round(e["in_t"] - e["first"], 1) if e["in_t"] is not None else None, "min_off": round(e["min_off"], 1), "lead": e["lead"],
                "alert": round(al - e["first"], 1) if -3.0 < al - e["first"] < 20.0 else None,
                "beside": round(c.t0 - e["first"], 1) if c.t0 - e["first"] >= 0.1 else None, "cam": "w" if e["wide"] else None,
-               "s": round(e["spot"], 2), "q": e["q"], "own": -2.0 < self.own_t - e["first"] < 12.0})
+               "s": round(e["spot"], 2), "q": e["q"], "own": -2.0 < self.own_t - e["first"] < 12.0, "still": e["still"]})
 
   def finish_all(self) -> None:
     for c in list(self.cars.values()) + self.gone:
@@ -829,7 +881,7 @@ class SideLampMonitor:
 
 
 # ---- 記錄頁 ----
-LEGEND = ("欄位: lamp = 看到對方打燈。ts 第一下閃燈的時間；side 對方在我的左邊 L 或右邊 R；lamp 燈的位置 near 靠我這側 (往我這邊切)、away 另一側、both 雙黃燈；"
+LEGEND = ("欄位: lamp = 看到對方打燈。ts 第一下閃燈的時間；side 對方在我的左邊 L 或右邊 R；lamp 燈的位置 near 靠我這側 (往我這邊切)、away 另一側、both 雙黃燈；still 我停著；"
           "n 看到幾下；d/off/kph 當時前方距離、離行進路線中心、對方時速；ok 第一下之後幾秒確認 (第二下)；dur 打了多久；in 第一下之後幾秒進到我的車道 (沒寫 = 沒進來)、"
           "min_off 最靠近中心幾公尺、lead 成為前車；alert 第一下之後幾秒紅框亮起 (負的 = 紅框比較早，沒寫 = 沒亮)；own 我自己在變換車道或轉彎；s 燈離車子正中間幾公尺；"
           "cam w = 廣角先看到；beside 第一下比雷達抓到這台車還早幾秒。"
@@ -841,7 +893,8 @@ MAX_REPORT = 240           # 一趟最多列這麼多筆
 
 
 def _counts(ev: list[dict]) -> str:
-  lamp = [e for e in ev if e.get("type") == "lamp"]
+  lamp = [e for e in ev if e.get("type") == "lamp" and not e.get("still")]
+  still = sum(1 for e in ev if e.get("type") == "lamp" and e.get("still"))
   near = [e for e in lamp if e.get("lamp") == "near"]
   came = [e for e in near if e.get("in") is not None and not e.get("own")]
   none = [e for e in ev if e.get("type") == "in_no_lamp" and not e.get("own")]
@@ -851,6 +904,8 @@ def _counts(ev: list[dict]) -> str:
   side = [e for e in ev if e.get("type") == "beside"]
   if side:
     out += f"；廣角看到旁邊打燈 {len(side)} 次，其中切進來 {sum(1 for e in side if e.get('in') is not None)} 次"
+  if still:
+    out += f"；我停著的時候看到 {still} 次 (不算在前面)"
   if early:
     out += f"；有亮紅框的 {len(early)} 次裡，方向燈 (看到兩下) 比紅框早: 中間值 {early[len(early) // 2]:.1f} 秒"
   return out

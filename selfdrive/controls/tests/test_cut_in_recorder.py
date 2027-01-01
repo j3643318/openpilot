@@ -280,3 +280,12 @@ def test_record_page_keeps_the_radar_data_of_missed_cut_ins():
   assert len(got) == len(ev) and {e["n"] for e in got if "hist" in e} == {0, *range(5, 55)}
   assert sum("hist" in e for e in _pick_raw([side(i) for i in range(20)], 40)) == MISS_RAW
   assert _pick_raw(ev, 0) == [] and len(_pick_raw(ev, 1)) == 1
+
+
+def test_record_page_lists_the_newest_raw_data_first(tmp_path):
+  """手機把整頁存下來會在後面截掉: 新的一趟要排在前面"""
+  from openpilot.selfdrive.controls.lib.cut_in_report import build_report
+  p = tmp_path / "cutin_log.jsonl"
+  p.write_text("".join(json.dumps({"type": "cut_in", "src": "r", "side": "R", "ts": f"2027-01-01 20:{i:02d}:00", "r": {"id": i}}) + "\n" for i in range(30)))
+  rows = [json.loads(x) for x in build_report(str(p), raw=16).split("原始資料")[1].split("\n") if x.startswith("{")]
+  assert [e["r"]["id"] for e in rows] == list(range(29, 13, -1))
