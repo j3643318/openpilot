@@ -39,6 +39,27 @@ SETTLE_JERK = 2.5         # m/s^3, smoothness of the settle pressure itself (pla
 HOLD_RELEASE_FRAMES = 10  # frames of should_stop=False required to release the hold (0.1 s)
 SETTLE_RELEASE_FRAMES = 5 # frames of should_stop=False required to leave settle while rolling (0.05 s)
 
+# --- the hold after the stop (TOP, from the trip of 2027-01-01) ---
+# The landing above ends with hardly any brake left: that is what makes it soft. The hold has to take over
+# firmly, because a hybrid in D pushes itself forward with about 0.4 to 0.6 m/s^2 at standstill, and
+# CP.stoppingDecelRate alone (0.03 m/s^3 on most TSS2 cars) needs more than ten seconds to get there. In the
+# meantime the car rolled 0.8 m towards the stopped car ahead and the driver had to brake.
+HOLD_DECEL = 1.2          # m/s^2, brake level reached right after the stop; CP.stoppingDecelRate goes on from there
+HOLD_RATE = 1.5           # m/s^3, how fast it gets there (not felt, the car is standing)
+ROLL_RATE = 0.3           # m/s^3, still rolling and slowing (stock edges into `stopping`, toggle off)
+ROLL_STALL_S = 0.2        # s, rolling without slowing for this long: brake at HOLD_RATE
+HOLD_GAP_SLIP = 0.2       # m, standing but this much closer to the car ahead than before: it rolls slower than the
+                          # wheel sensors can see, brake at HOLD_RATE
+
+# --- the gap floor while still rolling (TOP, from the same trip) ---
+# The plan works with its own speed. When the car does not slow down as asked, the plan believes it is about to stop
+# while the car rolls on. Close behind a standing car the real speed and the real gap decide. Only ever adds braking.
+FLOOR_GAP = 2.0           # m, brake hard enough to stop this far behind the standing car
+FLOOR_LEAD_SPEED = 0.5    # m/s, the car ahead counts as standing below this
+FLOOR_MAX_SPEED = 4.0     # m/s, above this the plan is on its own
+FLOOR_MAX_DECEL = 2.5     # m/s^2
+
+
 
 def read_smooth_stops_params(params: Params) -> bool:
   return bool(params.get_bool("SmoothStops"))
@@ -67,6 +88,9 @@ class SmoothStopController:
     self._no_stop_frames = 0
     self._settling = False
     self._no_settle_frames = 0
+    self._hold_v_min = float("inf")
+    self._hold_stall_s = 0.0
+    self._hold_gap = 0.0
     self.reset()
 
   @property
@@ -107,6 +131,36 @@ class SmoothStopController:
 
   def arm_hold(self) -> None:
     self._no_stop_frames = 0
+    self._hold_v_min = float("inf")
+    self._hold_stall_s = 0.0
+    self._hold_gap = 0.0
+
+  def hold(self, last_output: float, v_ego: float, standstill: bool, stop_accel: float, decel_rate: float,
+           lead_distance: float = 0.0, has_lead: bool = False) -> float:
+    """Brake while the plan wants the car to stand. Used with the toggle on and off: the car must never roll on."""
+    output = min(last_output, 0.0)
+    if standstill or v_ego <= STANDSTILL_SPEED:
+      gap = lead_distance if has_lead and lead_distance > 0.0 else 0.0
+      self._hold_gap = max(self._hold_gap, gap)
+      slipping = 0.0 < gap < self._hold_gap - HOLD_GAP_SLIP
+      rate = HOLD_RATE if slipping or output > -HOLD_DECEL else 0.0
+    else:
+      self._hold_gap = 0.0
+      if v_ego < self._hold_v_min - PROGRESS_EPS:
+        self._hold_v_min = v_ego
+        self._hold_stall_s = 0.0
+      else:
+        self._hold_stall_s += DT_CTRL
+      rate = ROLL_RATE if self._hold_stall_s < ROLL_STALL_S else HOLD_RATE
+    return output - max(rate, decel_rate) * DT_CTRL if output > stop_accel else output
+
+  @staticmethod
+  def gap_floor(a_target: float, v_ego: float, lead_distance: float, has_lead: bool, lead_speed: float, last_output: float) -> float:
+    """The plan's acceleration, or less when that would not stop the car in time"""
+    if not (has_lead and lead_distance > 0.0 and lead_speed < FLOOR_LEAD_SPEED and STANDSTILL_SPEED < v_ego < FLOOR_MAX_SPEED):
+      return a_target
+    needed = (v_ego * v_ego) / (2.0 * max(lead_distance - FLOOR_GAP, MIN_GAP_BUDGET))
+    return min(a_target, max(-min(needed, FLOOR_MAX_DECEL), last_output - SETTLE_JERK * DT_CTRL))
 
   def hold_release(self, should_stop: bool) -> bool:
     # NOT cleared by reset(): reset() runs every frame while holding

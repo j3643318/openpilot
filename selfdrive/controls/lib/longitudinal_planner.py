@@ -37,11 +37,23 @@ GREEN_LIGHT_DISTANCE_THRESHOLD = 35.0
 FILTER_TIME_CONSTANT = 0.5
 FILTER_THRESHOLD = 0.6
 
+# TOP (with Smooth Stops), from the stops of 2027-01-01: below about 10 km/h the car brakes weaker than asked, the motor's braking
+# fades out and the creep of the hybrid pushes forward. With the 2 s filter the plan's own speed then runs 2-3 km/h below the real
+# one, so the plan brakes too little and the car ended up 2 m behind the car ahead. While the car is faster than planned, the plan
+# is pulled to the real speed quicker. That only ever asks for more braking.
+V_DESIRED_TAU = 2.0             # s, stock
+REAL_SPEED_BP = [3.0, 5.0]      # m/s
+REAL_SPEED_TAU = [0.5, V_DESIRED_TAU]
+
 def get_max_accel(v_ego):
   return np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
 
 def get_max_accel_toyota(v_ego):
   return np.interp(v_ego, A_CRUISE_MAX_BP_TOYOTA, A_CRUISE_MAX_VALS_TOYOTA)
+
+def real_speed_tau(v_ego, v_desired):
+  """Time constant for pulling the plan's speed to the real one"""
+  return float(np.interp(v_ego, REAL_SPEED_BP, REAL_SPEED_TAU)) if v_ego > v_desired else V_DESIRED_TAU
 
 def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
@@ -70,7 +82,7 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
     self.allow_throttle = True
 
     self.a_desired = init_a
-    self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
+    self.v_desired_filter = FirstOrderFilter(init_v, V_DESIRED_TAU, self.dt)
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     self.output_a_target = 0.0
     self.output_should_stop = False
@@ -85,6 +97,7 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
     # softer acceleration in stop-and-go traffic: only ever lowers the upper acceleration limit
     self.jam_smoother: JamSmoother | None = JamSmoother(self.dt)
     self.jam_enabled = self.params.get_bool("JamSmooth")
+    self.smooth_stops = self.params.get_bool("SmoothStops")
     self.jam_frame = 0
 
     # StandstillMode
@@ -117,6 +130,7 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
     self.jam_frame += 1
     if self.jam_frame % int(2. / self.dt) == 0:
       self.jam_enabled = self.params.get_bool("JamSmooth")
+      self.smooth_stops = self.params.get_bool("SmoothStops")
     if self.jam_smoother is None:
       return max_accel
     try:
@@ -336,6 +350,7 @@ class LongitudinalPlanner(LongitudinalPlannerTOP):
       self.a_desired = np.clip(sm['carState'].aEgo, accel_clip[0], accel_clip[1])
 
     # Prevent divergence, smooth in current v_ego
+    self.v_desired_filter.update_alpha(real_speed_tau(v_ego, self.v_desired_filter.x) if self.smooth_stops else V_DESIRED_TAU)
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
     _, _, _, _, throttle_prob = self.parse_model(sm['modelV2'])
     # Don't clip at low speeds since throttle_prob doesn't account for creep

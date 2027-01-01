@@ -115,10 +115,8 @@ class LongControl:
       output_accel = 0.
 
     elif self.long_control_state == LongCtrlState.stopping:
-      output_accel = self.last_output_accel
-      if output_accel > self.CP.stopAccel:
-        output_accel = min(output_accel, 0.0)
-        output_accel -= self.CP.stoppingDecelRate * DT_CTRL
+      output_accel = self.smooth.hold(self.last_output_accel, CS.vEgo, CS.standstill, self.CP.stopAccel, self.CP.stoppingDecelRate,
+                                      lead_distance, has_lead)
       self.reset()
       self.smooth.reset()
 
@@ -128,6 +126,7 @@ class LongControl:
       self.smooth.reset()
 
     else:  # LongCtrlState.pid
+      a_target = self.smooth.gap_floor(a_target, CS.vEgo, lead_distance, has_lead, lead_speed, self.last_output_accel)
       if self.smooth.enabled and active and self.smooth.want_settle(should_stop):
         # SETTLE: feather to a true standstill instead of clamping while still rolling.
         # Open-loop accel command (like stopping/starting), so keep the PID reset.
