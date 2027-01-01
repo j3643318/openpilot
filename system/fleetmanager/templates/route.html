@@ -19,6 +19,8 @@
     current view: <span id="currentview"></span>
     <br>
     <a id="downloadone" href="#">下載這一分鐘</a>
+    <br>
+    <a id="downloadlog" href="#">下載這一分鐘的行車數據</a> (含行車位置)
     <br><br>
     <a download="{{ route }}-{{ query_type }}.mp4" href="/footage/full/{{ query_type }}/{{ route }}">download full route {{ query_type }}</a>
     <br><br>
@@ -45,6 +47,7 @@
       var a = document.getElementById("downloadone");
       a.href = tracks.play();
       a.download = tracks.list[tracks.index] + "-{{ query_type }}.mp4";
+      document.getElementById("downloadlog").href = "log/" + tracks.list[tracks.index];
     }
     var tracks = {
       list: segments,

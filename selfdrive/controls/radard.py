@@ -14,6 +14,7 @@ from openpilot.common.simple_kalman import KF1D
 from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, RadarSideMonitor, NONE, LEFT, RIGHT
 from openpilot.selfdrive.controls.lib.cut_in_recorder import CutInRecorder
 from openpilot.selfdrive.controls.lib.drive_stats import DriveStats
+from openpilot.selfdrive.controls.lib.long_recorder import LongRecorder
 from openpilot.selfdrive.controls.lib.lead_depart_monitor import LeadDepartMonitor
 from openpilot.selfdrive.controls.lib.radar_health_monitor import RadarHealthMonitor
 from openpilot.selfdrive.controls.lib.traffic_light_monitor import TrafficLightMonitor
@@ -252,6 +253,8 @@ class RadarD:
     # Set up in main(); has its own socket so it never touches the checks of the radar's own inputs.
     self.drive_stats: DriveStats | None = None
     self.stats_sm: messaging.SubMaster | None = None
+    # the seconds around every time the driver steps in, every hard brake and every stop of the system. Set up in main(), record only.
+    self.long_recorder: LongRecorder | None = None
 
     # the radar's own status: a notice when its view is blocked (rain, dirt), and a per-drive summary. Never disengages.
     self.radar_health: RadarHealthMonitor | None = RadarHealthMonitor()
@@ -281,6 +284,23 @@ class RadarD:
     except Exception:
       cloudlog.exception("T.O.P drive stats failed, switched off for this drive")
       self.drive_stats = None
+
+  def update_long_recorder(self, sm: messaging.SubMaster) -> None:
+    if self.long_recorder is None or self.stats_sm is None or not sm.seen['carState']:
+      return
+    try:
+      if self.drive_stats is None:
+        self.stats_sm.update(0)
+      cs, cc = sm['carState'], self.stats_sm['carControl']
+      lead = self.radar_state.leadOne if self.radar_state is not None else None     # of the previous frame (0.05 s ago)
+      self.long_recorder.update(self.current_time, float(cs.vEgo), float(cs.aEgo), float(cc.actuators.accel),
+                                float(self.stats_sm['carOutput'].actuatorsOutput.accel), bool(cc.longActive),
+                                cc.actuators.longControlState == car.CarControl.Actuators.LongControlState.stopping, bool(cs.gasPressed),
+                                bool(cs.brakePressed), float(cs.vCruise),
+                                (float(lead.dRel), float(lead.vLead), bool(lead.radar)) if lead is not None and lead.status else None)
+    except Exception:
+      cloudlog.exception("T.O.P long recorder failed, switched off for this drive")
+      self.long_recorder = None
 
   def update_radar_health(self, rr: car.RadarData) -> None:
     if self.radar_health is None:
@@ -321,6 +341,7 @@ class RadarD:
       self.last_v_ego_frame = sm.recv_frame['carState']
 
     self.update_drive_stats(sm)
+    self.update_long_recorder(sm)
 
     ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel, pt.measured] for pt in rr.points}
 
@@ -466,12 +487,19 @@ def main() -> None:
     from opendbc.car.toyota.values import ToyotaFlags
     RD.drive_stats = DriveStats(steer_ratio=CP.steerRatio, wheelbase=CP.wheelbase, cfg=stats_cfg(), cfg_fn=stats_cfg,
                                 brake_hold=CP.brand == "toyota" and bool(CP.flags & ToyotaFlags.AUTO_BRAKE_HOLD.value))
-    RD.stats_sm = messaging.SubMaster(['carControl', 'controlsState'])
+    RD.stats_sm = messaging.SubMaster(['carControl', 'controlsState', 'carOutput'])
     if RD.radar_health is not None:
       RD.drive_stats.d["radar"] = RD.radar_health.stats
   except Exception:
     cloudlog.exception("T.O.P drive stats could not start")
     RD.drive_stats = None
+
+  try:
+    if RD.stats_sm is None:
+      RD.stats_sm = messaging.SubMaster(['carControl', 'controlsState', 'carOutput'])
+    RD.long_recorder = LongRecorder()
+  except Exception:
+    cloudlog.exception("T.O.P long recorder could not start")
 
   try:
     RD.light_monitor = TrafficLightMonitor()

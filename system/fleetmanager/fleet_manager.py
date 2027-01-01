@@ -25,6 +25,7 @@ import io
 import os
 import secrets
 import threading
+import zipfile
 from datetime import timedelta
 from flask import Flask, render_template, Response, request, send_file, send_from_directory
 from openpilot.common.realtime import set_core_affinity
@@ -76,6 +77,22 @@ def fcamera(cameratype, segment):
   data = fleet.ffmpeg_mp4_wrap_process_builder(file_name).stdout.read()
   # iPhone (Safari) only plays a video when the server can send it in parts
   return send_file(io.BytesIO(data), mimetype='video/mp4', conditional=True)
+
+
+@app.route("/footage/log/<segment>")
+def driving_log(segment):
+  """The full driving log of one minute (speed, pedals, radar, what the system asked for). Packed in a zip so that a phone can pass it on"""
+  if not fleet.is_valid_segment(segment):
+    return render_template("error.html", error="invalid segment")
+  for name in ("rlog.zst", "rlog.bz2", "rlog"):
+    path = os.path.join(Paths.log_root(), segment, name)
+    if os.path.isfile(path):
+      data = io.BytesIO()
+      with zipfile.ZipFile(data, "w", zipfile.ZIP_STORED) as z:
+        z.write(path, segment + "-" + name)
+      data.seek(0)
+      return send_file(data, mimetype="application/zip", as_attachment=True, download_name=segment + "-rlog.zip")
+  return render_template("error.html", error="這一分鐘沒有行車數據")
 
 
 def segment_label(start, segment):

@@ -11,6 +11,7 @@ from openpilot.selfdrive.controls.lib.cut_in_recorder import SIDE_MIN_EGO, now_s
 from openpilot.selfdrive.controls.lib.traffic_light_monitor import light_log_path, report_lines as light_report_lines
 from openpilot.selfdrive.controls.lib.side_lamp_monitor import lamp_log_path, lamp_status, report_lines as lamp_report_lines
 from openpilot.selfdrive.controls.lib.drive_stats import report_lines as drive_report_lines, stats_path
+from openpilot.selfdrive.controls.lib.long_recorder import long_log_path, report_lines as long_report_lines
 
 
 def _settings(params) -> list[str]:
@@ -202,6 +203,7 @@ def build_report(path: str | None = None, limit: int = 150, raw: int = 40) -> st
   lines += _radar_status(path)
   lines += ["", "== 系統學到的數值 =="] + _learned(params)
   lines += ["", "== 行車平順度 (最近 6 趟，新的在前) =="] + drive_report_lines(stats_path(path))
+  lines += ["", "== 踩油門、踩煞車、重煞和停車前後的數據 (新的在前) =="] + long_report_lines(long_log_path(path), 12 if raw < 40 else 40)
   lines += ["", "== 紅綠燈背景試判斷 =="] + light_report_lines(light_log_path(path))
   lines += ["", "== 隔壁車方向燈背景試判斷 =="] + lamp_report_lines(lamp_log_path(path), lamp_status(path))
   lines += ["", f"== 切入記錄 (最近 {len(events)} 筆) ==",
