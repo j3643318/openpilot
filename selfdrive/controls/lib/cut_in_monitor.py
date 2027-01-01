@@ -27,6 +27,8 @@ MIN_LAT = 0.7              # [m] 對方現在至少偏離正前方這麼多才�
 MAX_LAT = 4.0              # [m] 偏離超過這個距離的不看 (隔兩個車道)
 ON_TIME = 0.25             # [s] 連續符合這麼久才成立
 HOLD_TIME = 0.8            # [s] 條件消失後，提醒再維持這麼久，避免閃爍
+HOLD_WAIT = 1.5            # [s] 但剛才那台車還在旁邊、沒有退開 (慢慢靠過來，靠一下停一下)，就維持到這麼久，紅框才不會一直斷開
+QUIET_AGAIN = 3.0          # [s] 紅框關掉後這麼久之內，同一台車又亮起來: 紅框照亮，提示音不再響
 MAX_TIME = 6.0             # [s] 同一次提醒最長持續時間
 TURN_DEG = 60.0            # [度] 自己的方向盤轉超過這麼多 (路口轉彎)，鏡頭版不判斷: 車頭在轉，正前方的車看起來也像從旁邊進來。
 TURN_HOLD = 1.0            # [s] 轉回來以後再等這麼久。雷達版看的是離行進路線的距離，而且轉彎時常有真的切入，所以照常判斷
@@ -61,6 +63,7 @@ R_AWAY_V = 2.5             # [m/s] 對方比我快這麼多、
 R_AWAY_DIST = 12.0         # [m] 而且在這個距離以外: 正在拉開，不提醒
 R_LEAD_FROM = 1.5          # [m] 對方貼得很近切進來時，鏡頭常常在它還沒到正前方就先認它當前車。最近 1.8 秒內它離中心曾經有這麼遠
 R_LEAD_DIST = 12.0         # [m] 而且就在這個距離以內: 是剛從旁邊進來的前車，照樣提醒
+R_WAIT_OUT = 0.3           # [m] 提醒過的車比它最靠近的時候退開這麼多，就不算還在旁邊等
 R_BLINKER_HOLD = 2.0       # [s] 自己打方向燈時，以及關掉後這麼久之內，雷達版不判斷 (自己在變換車道)
 
 # ***** 一般不用動 *****
@@ -117,6 +120,9 @@ class CutInMonitor:
     self.pending_t = 0.0
     self.seen_t = 0.0
     self.on_t = 0.0
+    self.off_t = -1e9                   # 紅框上次關掉的時間和方向
+    self.off_side = NONE
+    self.muted = False                  # 這次是同一台車又亮起來，提示音不再響
     self.blocked = False
 
   @staticmethod
@@ -142,8 +148,10 @@ class CutInMonitor:
       return idx, (LEFT if y < 0 else RIGHT)
     return None
 
-  def update(self, t: float, v_ego: float, leads: list[tuple[float, float, float]], radar_side: int = NONE, steer_deg: float = 0.0) -> int:
-    """每一筆資料呼叫一次，回傳目前提醒的方向。radar_side: 雷達版這一筆的判斷 (NONE / LEFT / RIGHT)、steer_deg: 方向盤角度"""
+  def update(self, t: float, v_ego: float, leads: list[tuple[float, float, float]], radar_side: int = NONE, steer_deg: float = 0.0,
+             waiting: int = NONE, again: bool = False) -> int:
+    """每一筆資料呼叫一次，回傳目前提醒的方向。radar_side: 雷達版這一筆的判斷 (NONE / LEFT / RIGHT)、steer_deg: 方向盤角度、
+    waiting: 雷達剛提醒過的車還在哪一邊沒有退開、again: 雷達這一筆判斷的就是剛提醒過的那一台"""
     if self.last_t is not None and not (0 <= t - self.last_t <= DATA_GAP):
       self.reset()
     self.last_t = t
@@ -173,23 +181,27 @@ class CutInMonitor:
       if confirmed and not self.blocked:
         if self.side == NONE:
           self.on_t = t
+          self.muted = idx is None and again and side == self.off_side and t - self.off_t < QUIET_AGAIN
         if self.side == NONE or idx is not None:
           self.source = "v" if idx is not None else "r"
         self.side = side
         self.seen_t = t
         self.lead_idx = idx
 
+    was = self.side
     if self.side != NONE:
       if t - self.on_t > MAX_TIME:
         # 持續太久 (例如有車一直並排)，先關掉，等這次條件消失後才會再提醒
         self.side = NONE
         self.lead_idx = None
         self.blocked = True
-      elif t - self.seen_t > HOLD_TIME:
+      elif t - self.seen_t > (HOLD_WAIT if waiting == self.side else HOLD_TIME):
         self.side = NONE
+      if self.side == NONE:
+        self.off_t, self.off_side = t, was
 
     self.low_speed = self.side != NONE and self.below_set
-    self.sound = self.side != NONE
+    self.sound = self.side != NONE and not self.muted
     return self.side
 
 
@@ -282,6 +294,9 @@ class RadarSideMonitor:
     self.hist: dict[int, deque] = {}
     self.offs: dict[int, float] = {}    # 每個雷達目標這一筆的左右距離 (記錄用)
     self.cand: dict | None = None       # 這一筆判斷為切入的目標 (記錄用)
+    self.warned: dict | None = None     # 剛判斷為切入的那台車，跟著它的位置
+    self.waiting = NONE                 # 那台車還在哪一邊，沒有進來也沒有退開
+    self.again = False                  # 這一筆判斷為切入的，是剛才亮過紅框的那台車
     self.last: dict[int, tuple[float, float, float, float]] = {}   # 每個目標最後一筆 (時間, 前方距離, 左右距離, 速度)
     self.last_t: float | None = None
     self.blinker_t = -1e9
@@ -323,6 +338,46 @@ class RadarSideMonitor:
         return True
     return False
 
+  def _follow_warned(self, t: float, best, seen: dict, lead_id: int, quiet: bool) -> None:
+    """跟著剛提醒過的那台車 (雷達換了編號，或換成車身上另一個點也認得)，看它是不是還在旁邊"""
+    w = self.warned
+    if w is not None and (t - w["t"] > QUIET_AGAIN + HOLD_WAIT or t - w["seen"] > R_TRACK_GAP or not quiet):
+      w = None
+    same = None
+    if w is not None:
+      sign = 1.0 if w["off"] > 0 else -1.0
+      for tid, (_, d, off, v) in seen.items():
+        if off * sign <= 0 or abs(d - w["d"]) > R_SIB_D or abs(v - w["v"]) > R_SIB_V or abs(off - w["off"]) > R_SIB_OFF:
+          continue
+        far = (tid != w["id"], abs(off - w["off"]))
+        if same is None or far < same[0]:
+          same = (far, tid, d, off, v)
+    self.again = False
+    self.waiting = NONE
+    if best is not None:
+      tid, d, off = best[:3]
+      v, near = seen[tid][3], abs(off)
+      run_t, was_lit, lit = t, False, False                # 這次連續符合從什麼時候開始、在那之前有沒有亮過紅框、現在有沒有
+      if w is not None and off * w["off"] > 0 and (tid == w["id"] or (abs(d - w["d"]) <= R_SIB_D and abs(off - w["off"]) <= R_SIB_OFF and
+                                                                      abs(v - w["v"]) <= R_SIB_V)):
+        near = min(near, w["near"] + (near - abs(w["off"]) if tid != w["id"] else 0.0))
+        run_t, was_lit, lit = (w["run"], w["was_lit"], w["lit"]) if w["run"] is not None else (t, w["lit"], w["lit"])
+      w = {"t": t, "seen": t, "id": tid, "d": d, "off": off, "v": v, "near": near, "run": run_t, "was_lit": was_lit,
+           "lit": lit or t - run_t >= R_ON_TIME - 0.01}
+      self.again = was_lit
+      self.waiting = LEFT if off > 0 else RIGHT
+    elif same is not None:
+      _, tid, d, off, v = same
+      # 換成車身上另一個點的話，左右會差一截: 最靠近的位置跟著平移 (上面也是)
+      shift = abs(off) - abs(w["off"]) if tid != w["id"] else 0.0
+      near = min(w["near"] + shift, abs(off))
+      w.update(seen=t, id=tid, d=d, off=off, v=v, near=near, run=None)
+      if tid != lead_id and R_OFF_MIN <= abs(off) <= near + R_WAIT_OUT:
+        self.waiting = LEFT if off > 0 else RIGHT
+    elif w is not None:
+      w["run"] = None
+    self.warned = w
+
   def update(self, t: float, v_ego: float, pts, path, lead_d: float | None, lead_id: int, blinker: bool) -> int:
     """
     pts: 雷達目標 [(編號, 前方距離, 左右位置(左為正), 相對速度, 對方速度, 是否為實測)]
@@ -332,6 +387,7 @@ class RadarSideMonitor:
     if self.last_t is not None and not (0 <= t - self.last_t <= DATA_GAP):
       self.hist.clear()
       self.last.clear()
+      self.warned = None
     self.last_t = t
     if blinker:
       self.blinker_t = t
@@ -406,6 +462,7 @@ class RadarSideMonitor:
         del self.last[tid]
     self.last.update(seen)
     self.offs = offs
+    self._follow_warned(t, best, seen, lead_id, quiet)
     if best is None:
       return NONE
     self.cand = {"id": int(best[0]), "d": float(best[1]), "off": float(best[2]), "lv": float(best[3]), "mv": float(best[4])}

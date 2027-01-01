@@ -14,7 +14,7 @@
   - 頓挫 (加速度變化的快慢)、加速減速來回切換的次數 (每分鐘)
   - 每次停車前最後 1 秒的減速 (停下來那一下會不會點頭)
   - 駕駛踩油門、踩煞車介入的次數
-自動煞停維持: 每次撐了幾秒、其中腳踩著煞車幾秒、怎麼結束的、有沒有跳故障
+自動煞停維持: 每次撐了幾秒、其中腳踩著煞車幾秒、怎麼結束的、有沒有跳故障、坡度；停住了卻沒有啟動的，是哪個條件不符合
 
 這裡只做加總，不影響任何控制。由 radard 每 0.05 秒呼叫一次，外面包了 try，出錯就停止統計。
 """
@@ -63,6 +63,7 @@ MAX_STOPS = 40
 HOLD_MIN = 2.0                       # [s] 自動煞停維持: 撐不到這麼久的不記
 HOLD_AFTER = 5.0                     # [s] 結束後再看這麼久有沒有跳故障
 MAX_HOLDS = 60
+NO_HOLD_MIN = 3.0                    # [s] 停這麼久 (不算系統自己停住的時間) 煞停維持都沒有啟動，就記下原因
 
 
 def stats_path(base: str | None = None) -> str:
@@ -125,7 +126,7 @@ def _long_band() -> dict:
 
 class DriveStats:
   def __init__(self, path: str | None = None, threaded: bool = True, steer_ratio: float = 15.0, wheelbase: float = 2.7,
-               cfg: dict | None = None, cfg_fn=None):
+               cfg: dict | None = None, cfg_fn=None, brake_hold: bool = False):
     self.path = path or stats_path()
     self.sr_l = max(steer_ratio, 5.0) * max(wheelbase, 1.0)
     self.cfg = dict(cfg or {})
@@ -134,7 +135,7 @@ class DriveStats:
     self.t_prev: float | None = None
     self.t_save = 0.0
     self.d: dict = {"id": os.urandom(4).hex(), "start": now_str(), "end": "", "t": 0.0, "m": 0.0, "vmax": 0.0, "lat_t": 0.0, "long_t": 0.0,
-                    "steer_fix": 0, "gas_ovr": 0, "brake_ovr": 0, "hard_brake": 0, "a_min": 0.0, "stops": [], "hold": [],
+                    "steer_fix": 0, "gas_ovr": 0, "brake_ovr": 0, "hard_brake": 0, "a_min": 0.0, "stops": [], "hold": [], "no_hold": [],
                     "lat": [_lat_band() for _ in BAND_NAMES], "long": [_long_band() for _ in BAND_NAMES], "cfg": self.cfg}
     # 方向盤
     self.lat_block_t = -1e9      # 最後一次「不能算」的時間 (駕駛施力、方向燈、系統沒在轉)
@@ -156,7 +157,9 @@ class DriveStats:
     self.prev_cruise = False
     self.v_hist: deque = deque(maxlen=400)   # (t, v, a, 系統控制中) 最近 20 秒
     self.stopped = True
-    self.hold: list | None = None            # 這一次煞停維持 [開始時間, 腳踩煞車秒數, 有沒有故障]
+    self.brake_hold = brake_hold               # 有沒有開自動煞停維持
+    self.wait: dict | None = None              # 這一次停車: 沒有維持的時候各是什麼情況，各幾秒
+    self.hold: list | None = None            # 這一次煞停維持 [開始時間, 腳踩煞車秒數, 有沒有故障, 坡度]
     self.hold_end: tuple[float, list] | None = None   # 剛結束的那一次，等著看有沒有跳故障
     self.q: queue.Queue | None = None
     if threaded:
@@ -217,8 +220,10 @@ class DriveStats:
   # ---- 每一筆 ----
   def update(self, t: float, v: float, a: float, steer_deg: float, steer_pressed: bool, gas: bool, brake: bool,
              cruise_on: bool, blinker: bool, lat_active: bool, lane: tuple[float, float, float, float] | None,
-             track: tuple[float, float, float, bool] | None = None, hold: bool = False, fault: bool = False, still: bool = False) -> None:
-    """track: 轉向控制器的 (要求的橫向加速度, 實際的橫向加速度, 輸出扭力 -1~1, 是否已到上限)、hold: 自動煞停維持中、fault: 車子回報定速故障、still: 車子停著"""
+             track: tuple[float, float, float, bool] | None = None, hold: bool = False, fault: bool = False, still: bool = False,
+             main_on: bool = True, parked: bool = False, pitch: float | None = None) -> None:
+    """track: 轉向控制器的 (要求的橫向加速度, 實際的橫向加速度, 輸出扭力 -1~1, 是否已到上限)、hold: 自動煞停維持中、fault: 車子回報定速故障、still: 車子停著、
+    main_on: ACC 主開關開著、parked: P 檔或 R 檔、pitch: 坡度 (度，正的是上坡)"""
     dt = 0.05 if self.t_prev is None else min(max(t - self.t_prev, 0.0), 0.2)
     self.t_prev = t
     d = self.d
@@ -230,7 +235,8 @@ class DriveStats:
     self._lateral(t, dt, b, v, steer_deg, steer_pressed, blinker, lat_active, lane)
     self._tracking(t, dt, b, track)
     self._longitudinal(t, dt, b, v, a, gas, brake, cruise_on)
-    self._brake_hold(t, dt, still, gas, brake, cruise_on, hold, fault)
+    self._brake_hold(t, dt, still, gas, brake, cruise_on, hold, fault, pitch)
+    self._no_hold(t, dt, still, gas, cruise_on, hold, main_on, parked, pitch)
 
     if t - self.t_save >= SAVE_EVERY:
       self.t_save = t
@@ -310,7 +316,27 @@ class DriveStats:
     s["tr_ee"] += (want - actual) ** 2
     s["tr_out"] += abs(out)
 
-  def _brake_hold(self, t, dt, still, gas, brake, cruise_on, hold, fault) -> None:
+  def _no_hold(self, t, dt, still, gas, cruise_on, hold, main_on, parked, pitch) -> None:
+    """停住了，煞停維持卻一直沒有啟動: 記下是哪個條件不符合"""
+    if not self.brake_hold:
+      return
+    if still:
+      if self.wait is None:
+        self.wait = {"t0": t, "hold": False, "main": 0.0, "gear": 0.0, "gas": 0.0, "slope": 0.0, "pitch": None}
+      w = self.wait
+      w["hold"] = w["hold"] or hold
+      w["pitch"] = pitch if pitch is not None else w["pitch"]
+      if not hold and not cruise_on:
+        # 條件都符合卻沒有啟動，剩下的只有坡度 (下坡太陡時程式不啟動)
+        w["main" if not main_on else "gear" if parked else "gas" if gas else "slope"] += dt
+    elif self.wait is not None:
+      w, self.wait = self.wait, None
+      why = max(("main", "gear", "gas", "slope"), key=lambda k: w[k])
+      if not w["hold"] and sum(w[k] for k in ("main", "gear", "gas", "slope")) >= NO_HOLD_MIN and len(self.d["no_hold"]) < MAX_HOLDS:
+        ts = (datetime.now(LOCAL_TZ) - timedelta(seconds=t - w["t0"])).strftime("%H:%M:%S")
+        self.d["no_hold"].append([ts, round(t - w["t0"], 1), why, None if w["pitch"] is None else round(w["pitch"], 1)])
+
+  def _brake_hold(self, t, dt, still, gas, brake, cruise_on, hold, fault, pitch) -> None:
     if self.hold_end is not None:
       t_end, rec = self.hold_end
       if fault:
@@ -319,16 +345,17 @@ class DriveStats:
         self.hold_end = None
     if hold:
       if self.hold is None:
-        self.hold = [t, 0.0, fault]
+        self.hold = [t, 0.0, fault, None]
       self.hold[1] += dt if brake else 0.0
       self.hold[2] = self.hold[2] or fault
+      self.hold[3] = pitch if pitch is not None else self.hold[3]
     elif self.hold is not None:
-      (t0, foot, bad), self.hold = self.hold, None
+      (t0, foot, bad, slope), self.hold = self.hold, None
       if t - t0 >= HOLD_MIN and len(self.d["hold"]) < MAX_HOLDS:
         # 怎麼結束的: gas 踩油門起步 (正常)、cc 開定速、roll 沒踩油門車子卻動了 (鬆掉)、off 其他 (打 P 檔、關掉巡航)
         why = "gas" if gas else ("cc" if cruise_on else ("off" if still else "roll"))
         ts = (datetime.now(LOCAL_TZ) - timedelta(seconds=t - t0)).strftime("%H:%M:%S")
-        rec = [ts, round(t - t0, 1), round(foot, 1), why, int(bad)]
+        rec = [ts, round(t - t0, 1), round(foot, 1), why, int(bad), None if slope is None else round(slope, 1)]
         self.d["hold"].append(rec)
         self.hold_end = (t, rec)
 
@@ -394,7 +421,8 @@ class DriveStats:
 # 使用者不看這一段，數字由 Claude 判讀，所以頁面上只放原始數字 (一趟一行) 和欄位說明
 LEGEND = ("欄位: t 秒、m 公尺、vmax km/h、lat_t 系統轉方向盤秒數、long_t 系統控制油門煞車秒數、steer_fix 駕駛出手修正方向盤次數、"
           "gas_ovr/brake_ovr 駕駛踩油門/煞車介入次數、hard_brake 減速超過 2.0 次數、a_min 最大減速、stops 每次停車 [停住前1秒平均減速, 前2秒最大減速]；"
-          "hold 每次自動煞停維持 [開始時間, 撐了幾秒, 其中腳踩煞車幾秒, 怎麼結束 (gas 踩油門、cc 開定速、roll 沒踩油門車子卻動了、off 其他), 有沒有跳故障]；"
+          "hold 每次自動煞停維持 [開始時間, 撐了幾秒, 其中腳踩煞車幾秒, 怎麼結束 (gas 踩油門、cc 開定速、roll 沒踩油門車子卻動了、off 其他), 有沒有跳故障, 坡度 (度，正的是上坡)]；"
+          "no_hold 停住 3 秒以上煞停維持卻沒有啟動 [開始時間, 停了幾秒, 原因 (main ACC 主開關關著、gear 在 P 或 R 檔、gas 踩著油門、slope 其他條件都符合，應該是下坡太陡), 坡度]；"
           "lat/long 各三段車速 (40以下、40到70、70以上)。lat: t/m 有效秒數/公尺、st_t 直線秒數、rev 直線時方向盤來回次數 (0.5 度)、"
           "ln_n/ln_s/ln_ss/ln_dd 車道內位置 (正=偏右) 的筆數/總和/平方和/減掉 8 秒平均後的平方和、jk_n/jk_ss/jk_hi 橫向頓挫筆數/平方和/超過 1.0 的秒數、"
           "tr_* 轉彎時 (要求 >0.3) 筆數/要求平方和/要求x實際和/誤差平方和/輸出扭力絕對值和 (tr_da/tr_dd = 實際轉到要求的幾成)、sat 扭力到上限的秒數。"

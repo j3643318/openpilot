@@ -173,6 +173,16 @@ def test_cut_in_after_signal():
   assert s.mon.stat["in"] == 1 and s.mon.stat["in_lamp"] == 1
 
 
+def test_frame_that_goes_on_again_counts_from_the_first_time():
+  """2027-01-01 19:15: 紅框斷開又亮，記錄寫方向燈早 3.2 秒，其實只早 1 秒"""
+  s = Scene()
+  pos = lambda t: 3.4 if t < 2.5 else max(0.0, 3.4 - 1.2 * (t - 2.5))
+  s.run(7.0, lambda t: [(1, 15.0, pos(t), pos(t), 20.0)], lambda t: car_lamps(15.0, pos(t), right=AMBER if blink(t, 1.0) else None),
+        alert=lambda t: (3.0 < t < 3.8 or 4.3 < t < 5.5, False), lead_id=1)
+  (e,) = s.close()
+  assert 1.8 < e["alert"] < 2.2
+
+
 def test_cut_in_without_signal():
   s = Scene()
   pos = lambda t: -3.4 if t < 2.0 else min(0.0, -3.4 + 1.2 * (t - 2.0))

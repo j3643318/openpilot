@@ -271,10 +271,13 @@ class RadarD:
         ts = self.stats_sm['controlsState'].lateralControlState.torqueState
         if ts.active:
           track = (float(ts.desiredLateralAccel), float(ts.actualLateralAccel), float(ts.output), bool(ts.saturated))
+      ned = self.stats_sm['carControl'].orientationNED
       self.drive_stats.update(self.current_time, float(cs.vEgo), float(cs.aEgo), float(cs.steeringAngleDeg), bool(cs.steeringPressed),
                               bool(cs.gasPressed), bool(cs.brakePressed), bool(cs.cruiseState.enabled),
                               bool(cs.leftBlinker or cs.rightBlinker), bool(self.stats_sm['carControl'].latActive), lane, track,
-                              hold=bool(cs.brakeholdGovernor), fault=bool(cs.accFaulted), still=bool(cs.standstill))
+                              hold=bool(cs.brakeholdGovernor), fault=bool(cs.accFaulted), still=bool(cs.standstill), main_on=bool(cs.cruiseState.available),
+                              parked=cs.gearShifter in (car.CarState.GearShifter.park, car.CarState.GearShifter.reverse),
+                              pitch=math.degrees(ned[1]) if len(ned) == 3 and math.isfinite(ned[1]) else None)
     except Exception:
       cloudlog.exception("T.O.P drive stats failed, switched off for this drive")
       self.drive_stats = None
@@ -387,7 +390,8 @@ class RadarD:
         # Radar version. The camera model only recognises a car once it is almost straight ahead, so also watch the radar
         # points next to our path. This only lights the frame and plays the sound: it never changes leadOne/leadTwo.
         # Any error just switches this check off.
-        radar_side = NONE
+        radar_side = waiting = NONE
+        again = False
         steer_deg = float(sm['carState'].steeringAngleDeg)
         radar_info: dict[str, Any] = {"n": len(self.tracks), "ok": self.cut_in_radar_ok, "steer": steer_deg}
         if self.cut_in_radar_ok:
@@ -401,16 +405,17 @@ class RadarD:
               [(tid, tr.dRel, tr.yRel, tr.vRel, tr.vLead, tr.measured) for tid, tr in self.tracks.items()], path,
               lead_one.dRel if lead_one.status else None,
               lead_one.radarTrackId if lead_one.status and lead_one.radar else -1, blinker)
+            waiting, again = self.cut_in_radar.waiting, self.cut_in_radar.again
             offs = self.cut_in_radar.offs
             radar_info.update(path=path is not None, blinker=blinker, cand=self.cut_in_radar.cand, hist=self.cut_in_radar.hist,
                               pts=[(tid, tr.dRel, offs[tid], tr.vLead) for tid, tr in self.tracks.items() if tid in offs])
           except Exception:
             cloudlog.exception("cut-in radar check failed, switched off")
             self.cut_in_radar_ok = False
-            radar_side = NONE
+            radar_side = waiting = NONE
             radar_info = {"n": len(self.tracks), "ok": False, "steer": steer_deg}
 
-        side = self.cut_in_monitor.update(self.current_time, self.v_ego, preds, radar_side, steer_deg)
+        side = self.cut_in_monitor.update(self.current_time, self.v_ego, preds, radar_side, steer_deg, waiting, again)
         self.radar_state.cutInLeft = side == LEFT
         self.radar_state.cutInRight = side == RIGHT
         self.radar_state.cutInLowSpeed = self.cut_in_monitor.low_speed
@@ -458,7 +463,9 @@ def main() -> None:
       return {"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"), "塞車緩和": params.get_bool("JamSmooth"), "實驗模式": params.get_bool("ExperimentalMode"),
               "加速模式": {0: "Sport", 1: "普通", 2: "Eco", 3: "預設"}.get(params.get("AccelPersonality"), "預設"),
               "跟車距離": {0: "1格", 1: "2格", 2: "3格"}.get(params.get("LongitudinalPersonality"), "?")}
-    RD.drive_stats = DriveStats(steer_ratio=CP.steerRatio, wheelbase=CP.wheelbase, cfg=stats_cfg(), cfg_fn=stats_cfg)
+    from opendbc.car.toyota.values import ToyotaFlags
+    RD.drive_stats = DriveStats(steer_ratio=CP.steerRatio, wheelbase=CP.wheelbase, cfg=stats_cfg(), cfg_fn=stats_cfg,
+                                brake_hold=CP.brand == "toyota" and bool(CP.flags & ToyotaFlags.AUTO_BRAKE_HOLD.value))
     RD.stats_sm = messaging.SubMaster(['carControl', 'controlsState'])
     if RD.radar_health is not None:
       RD.drive_stats.d["radar"] = RD.radar_health.stats

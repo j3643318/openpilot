@@ -112,6 +112,7 @@ OWN_TURN = 0.12            # [rad/s] 車身轉得比這個快: 路口轉彎、�
 SLOW_IN = 2.8              # [m/s] 對方慢於這個車速進來又沒有亮紅框 (停車場、路口停等) 不記
 
 DATA_GAP = 1.0             # [s] 資料中斷超過這麼久就全部重來
+ALERT_GAP = 3.0            # [s] 紅框關掉後這麼久之內又亮，算同一次
 MAX_LINES = 400            # 檔案保留最近這麼多行
 MAX_BYTES = 400_000
 
@@ -539,6 +540,7 @@ class SideLampMonitor:
     self.gone: list[Car] = []                                 # 剛從雷達消失的，等新編號接手，或等結案
     self.alert_t = [-1e9, -1e9]                               # 左右兩邊的紅框最近一次亮起的時間
     self.alert_on = [False, False]
+    self.alert_end = [-1e9, -1e9]                             # 紅框上次關掉的時間
     self.own_t = -1e9                                         # 我自己最近一次變換車道或轉彎
     views = [v for v in (self.view, self.wide) if v is not None]                  # 窄角、廣角
     self.blinks = [Blinks(v) for v in views]
@@ -557,8 +559,10 @@ class SideLampMonitor:
     self.pts = [p for p in pts if all(map(math.isfinite, p[1:]))]
     self.avg_y = {p[0]: self.avg_y.get(p[0], p[2]) + SMOOTH * (p[2] - self.avg_y.get(p[0], p[2])) for p in self.pts}
     for s in (LEFT, RIGHT):
-      if alert[s] and not self.alert_on[s]:
+      if alert[s] and not self.alert_on[s] and t - self.alert_end[s] > ALERT_GAP:    # 同一次切入斷開又亮的，算第一次亮的時間
         self.alert_t[s] = t
+      if alert[s]:
+        self.alert_end[s] = t
       self.alert_on[s] = bool(alert[s])
 
     now = set()

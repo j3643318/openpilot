@@ -191,8 +191,8 @@ class TestBrakeHold:
     t = self.step(st, t, 4.0, hold=True, brake=True)
     t = self.step(st, t, 30.0, hold=True)
     t = self.step(st, t, 1.0, gas=True, still=False, v=1.0)
-    ts, secs, foot, why, fault = st.d["hold"][0]
-    assert len(ts) == 8 and abs(secs - 34.0) < 0.2 and abs(foot - 4.0) < 0.2 and why == "gas" and fault == 0
+    ts, secs, foot, why, fault, slope = st.d["hold"][0]
+    assert len(ts) == 8 and abs(secs - 34.0) < 0.2 and abs(foot - 4.0) < 0.2 and why == "gas" and fault == 0 and slope is None
 
   def test_how_it_ended(self, tmp_path):
     for kw, want in ((dict(still=False, v=0.3), "roll"), (dict(cruise=True), "cc"), (dict(), "off")):
@@ -206,7 +206,7 @@ class TestBrakeHold:
     t = self.step(st, 0.0, 10.0, hold=True)
     t = self.step(st, t, 2.0, still=False, v=0.3)
     self.step(st, t, 1.0, fault=True, still=False, v=0.3)
-    assert st.d["hold"][0][3:] == ["roll", 1]
+    assert st.d["hold"][0][3:] == ["roll", 1, None]
     st = new(tmp_path)
     t = self.step(st, 0.0, 10.0, hold=True)
     t = self.step(st, t, ds.HOLD_AFTER + 1.0, gas=True, still=False, v=5.0)
@@ -235,3 +235,31 @@ class TestBrakeHold:
     assert read_drives(st.path)[-1]["hold"][0][1] == 10.0
     text = "\n".join(report_lines(st.path))
     assert '"hold":[["' in text and "hold 每次自動煞停維持" in text
+
+  def test_why_it_did_not_start(self, tmp_path):
+    def stop(secs, on=True, **kw):
+      st = new(tmp_path)
+      st.brake_hold = on
+      base = dict(gas=False, brake=True, cruise=False, hold=False)
+      base.update({k: kw.pop(k) for k in list(kw) if k in base})
+      for i in range(int(secs * 20)):
+        st.update(i * DT, 0.0, 0.0, 0.0, False, base["gas"], base["brake"], base["cruise"], False, True, None,
+                  hold=base["hold"] and i > 20, still=True, pitch=-3.46, **kw)
+      st.update(secs, 1.0, 0.0, 0.0, False, True, False, False, False, True, None, still=False)
+      return st.d["no_hold"]
+    ((ts, secs, why, slope),) = stop(43.0, main_on=False)
+    assert len(ts) == 8 and abs(secs - 43.0) < 0.2 and why == "main" and slope == -3.5
+    assert stop(10.0, parked=True)[0][2] == "gear"
+    assert stop(10.0, gas=True)[0][2] == "gas"
+    assert stop(10.0)[0][2] == "slope"                       # everything else was fine
+    assert stop(10.0, hold=True) == []                       # it did start
+    assert stop(60.0, cruise=True) == []                     # cruise control was holding the car
+    assert stop(2.0, main_on=False) == []                    # too short
+    assert stop(43.0, on=False, main_on=False) == []         # the function is switched off in the menu
+
+  def test_slope_is_kept_with_every_hold(self, tmp_path):
+    st = new(tmp_path)
+    for i in range(200):
+      st.update(i * DT, 0.0, 0.0, 0.0, False, False, False, False, False, True, None, hold=True, still=True, pitch=2.04)
+    st.update(10.0, 1.0, 0.0, 0.0, False, True, False, False, False, True, None, still=False)
+    assert st.d["hold"][0][5] == 2.0

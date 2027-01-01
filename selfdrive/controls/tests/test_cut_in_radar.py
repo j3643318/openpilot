@@ -386,3 +386,92 @@ class TestMonitorWithRadar:
     assert sides(run(coach(False, dd=6.0), 8.0)) == {NONE, LEFT}
     # it really is in our lane now: alert whatever the other point says
     assert sides(run(coach(False, stop_at=0.5), 8.0)) == {NONE, LEFT}
+
+
+# 2027-01-01 19:15: a car drifting in slowly from the right (0.4 m/s, two radar points on it). The frame used to go on three times within three seconds
+NEAR_POINT = [-2.54, -2.55, -2.55, -2.5, -2.43, -2.43, -2.52, -2.45, -2.48, -2.42, -2.41, -2.41, -2.46, -2.59, -2.5, -2.32, -2.3, -2.31,
+              -2.35, -2.32, -2.33, -2.3, -2.33, -2.34, -2.34, -2.31, -2.27, -2.2, -2.27, -2.37, -2.33, -2.29, -2.14, -2.07, -2.04, -1.88,
+              -2.05, -2.05, -2.13, -2.22, -2.3, -2.26, -2.2, -2.15, -2.09, -2.03, -1.96, -1.88, -1.81, -1.83, -1.85, -1.87, -1.85, -1.83,
+              -1.81, -1.79, -1.78, -1.77, -1.76, -1.75, -1.74, -1.72, -1.71, -1.72, -1.72, -1.73, -1.74, -1.76, -1.77, -1.79, -1.78, -1.77,
+              -1.76, -1.71, -1.67, -1.62, -1.57, -1.52, -1.46, -1.41, -1.41]
+FAR_POINT = [-3.08, -3.06, -3.03, -3.06, -3.1, -3.13, -3.17, -3.13, -3.1, -3.06, -3.02, -3.0, -2.98, -2.96, -2.94, -2.92, -2.89, -2.87,
+             -2.84, -2.8, -2.81, -2.82, -2.85, -2.9, -2.94, -2.87, -2.83, -2.69, -2.71, -2.87, -2.9, -2.85, -2.78, -2.71, -2.64, -2.52,
+             -2.57, -2.57, -2.63, -2.7, -2.74, -2.62, -2.56, -2.57, -2.65, -2.55, -2.52, -2.46, -2.49, -2.45, -2.31, -2.35, -2.32, -2.32,
+             -2.3, -2.35, -2.26, -2.34, -2.33, -2.27, -2.3, -2.27, -2.23, -2.23, -2.25, -2.19, -2.14, -2.06, -2.08, -2.11, -2.12, -2.14,
+             -2.12, -2.14, -2.02, -2.0, -1.97, -1.95, -1.93, -1.89, -1.84]
+
+
+def watch(points, secs, v_ego=9.5, lead=None, blinker=None):
+  """points(t) -> [(id, distance, offset, speed)]. Returns the times the frame and the chime were switched on, and how long the frame stayed on"""
+  r, m = RadarSideMonitor(), CutInMonitor()
+  log = []
+  for i in range(int(round(secs / 0.05))):
+    t = i * 0.05
+    pts = [(tid, d, off, v - v_ego, v, True) for tid, d, off, v in points(t)]
+    lead_d, lead_id = lead(t) if lead else (None, -1)
+    side = r.update(10.0 + t, v_ego, pts, STRAIGHT, lead_d, lead_id, bool(blinker and blinker(t)))
+    m.update(10.0 + t, v_ego, [(0.0, 0.0, 0.0)] * 3, side, 0.0, r.waiting, r.again)
+    log.append((t, m.side != NONE, m.sound))
+  rises = [[t for (_, *a), (t, *b) in zip(log, log[1:], strict=False) if b[k] and not a[k]] for k in (0, 1)]
+  return rises[0], rises[1], round(0.05 * sum(x[1] for x in log), 2)
+
+
+class TestOneFramePerCar:
+  def test_slow_car_lights_the_frame_once(self):
+    n = len(NEAR_POINT)
+    def points(t):
+      i = int(round(t / 0.05))
+      extra = 0.7 * 0.05 * max(0, i - n + 1)
+      i = min(i, n - 1)
+      return [(1, 9.0, min(NEAR_POINT[i] + extra, 0.0), 9.5), (2, 9.0, min(FAR_POINT[i] + extra, 0.0), 9.5)]
+    frame, chime, _ = watch(points, 6.0)
+    assert len(frame) == 1 and len(chime) == 1
+    # without the new information (as before): more than once
+    r, m = RadarSideMonitor(), CutInMonitor()
+    was, count = NONE, 0
+    for i in range(n):
+      pts = [(1, 9.0, NEAR_POINT[i], 0.0, 9.5, True), (2, 9.0, FAR_POINT[i], 0.0, 9.5, True)]
+      now = m.update(10.0 + i * 0.05, 9.5, [(0.0, 0.0, 0.0)] * 3, r.update(10.0 + i * 0.05, 9.5, pts, STRAIGHT, None, -1, False))
+      count += now != NONE and was == NONE
+      was = now
+    assert count == 2
+
+  @staticmethod
+  def step_in(t, stop, back=0.0):
+    """moves in from 3.4 m for a while, then waits (or backs off) next to our lane"""
+    off = -3.4 + 1.0 * min(max(t - 1.0, 0.0), stop)
+    return off - back * max(0.0, t - 1.0 - stop)
+
+  def test_stays_a_little_longer_only_while_the_car_waits(self):
+    wait = watch(lambda t: [(1, 12.0, self.step_in(t, 1.2), 9.5)], 8.0)
+    back = watch(lambda t: [(1, 12.0, self.step_in(t, 1.2, 1.0), 9.5)], 8.0)
+    gone = watch(lambda t: [(1, 12.0, self.step_in(t, 1.2), 9.5)] if t < 2.2 else [], 8.0)
+    assert len(wait[0]) == len(back[0]) == len(gone[0]) == 1
+    assert 0.5 < wait[2] - gone[2] <= 1.3 and back[2] < wait[2] - 0.25
+
+  def test_same_car_again_is_silent_another_car_is_not(self):
+    # waits for a moment next to the lane, then comes in: frame again, no second chime
+    def twice(t):
+      return [(1, 12.0, self.step_in(t, 1.2) + self.step_in(t - 3.5, 1.1) + 3.4, 9.5)]
+    frame, chime, _ = watch(twice, 8.0)
+    assert len(frame) == 2 and len(chime) == 1
+    # a second car behind/ahead of it on the same side: chimes again
+    def other(t):
+      return [(1, 12.0, self.step_in(t, 1.2), 9.5), (7, 18.5, self.step_in(t - 3.5, 1.5), 9.5)]
+    frame, chime, _ = watch(other, 8.0)
+    assert len(frame) == 2 and len(chime) == 2
+    # the same car, but a long time later
+    def later(t):
+      return [(1, 12.0, self.step_in(t, 1.2) + self.step_in(t - 8.0, 1.1) + 3.4, 9.5)]
+    frame, chime, _ = watch(later, 13.0)
+    assert len(frame) == 2 and len(chime) == 2
+
+  def test_our_own_signal_or_becoming_the_lead_ends_the_wait(self):
+    points = lambda t: [(1, 12.0, self.step_in(t, 1.2), 9.5)]
+    normal = watch(points, 8.0)[2]
+    assert watch(points, 8.0, blinker=lambda t: t > 2.0)[2] < normal - 0.3
+    assert watch(points, 8.0, lead=lambda t: (12.0, 1) if t > 2.25 else (None, -1))[2] < normal - 0.3
+
+  def test_radar_gives_the_waiting_car_a_new_number(self):
+    points = lambda t: [(1 if t < 2.4 else 9, 12.0, self.step_in(t, 1.2), 9.5)]
+    assert watch(points, 8.0)[2] == watch(lambda t: [(1, 12.0, self.step_in(t, 1.2), 9.5)], 8.0)[2]
