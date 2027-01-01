@@ -428,7 +428,8 @@ LEGEND = ("欄位: t 秒、m 公尺、vmax km/h、lat_t 系統轉方向盤秒數
           "tr_* 轉彎時 (要求 >0.3) 筆數/要求平方和/要求x實際和/誤差平方和/輸出扭力絕對值和 (tr_da/tr_dd = 實際轉到要求的幾成)、sat 扭力到上限的秒數。"
           "long: hist 加速度落在各區間的秒數 (分界 " + ",".join(f"{e:g}" for e in ACCEL_EDGES) + ")、jk_* 頓挫 (jk_hi 超過 2.0 的秒數)、rev 加減速來回次數 (0.4)。"
           "radar 雷達自己回報的狀態: seen 有沒有這個訊息、mv 行駛中 (20 以上) 狀態 0/1/2/3 各幾秒、st 停住時各幾秒 (1 正常、3 故障)、"
-          "pre 視線開始受阻的秒數、cnt_n/cnt_s/cnt_max 受阻計數的筆數/總和/最大 (1358 開始受阻、2659 故障)、warn 提示次數")
+          "pre 視線開始受阻的秒數、cnt_n/cnt_s/cnt_max 受阻計數的筆數/總和/最大 (1358 開始受阻、2659 故障)、warn 提示次數；"
+          "path_lead 雷達先認前車 [時間, 幾秒, 離它幾公尺, 它的時速, 自己的時速, 原本認定的前車幾公尺 (null 沒有), 之後原本的做法有沒有認到它]")
 
 
 def report_lines(path: str | None = None, limit: int = 6) -> list[str]:

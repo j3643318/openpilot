@@ -64,7 +64,8 @@ R_AWAY_DIST = 12.0         # [m] 而且在這個距離以外: 正在拉開，不
 R_LEAD_FROM = 1.5          # [m] 對方貼得很近切進來時，鏡頭常常在它還沒到正前方就先認它當前車。最近 1.8 秒內它離中心曾經有這麼遠
 R_LEAD_DIST = 12.0         # [m] 而且就在這個距離以內: 是剛從旁邊進來的前車，照樣提醒
 R_WAIT_OUT = 0.3           # [m] 提醒過的車比它最靠近的時候退開這麼多，就不算還在旁邊等
-R_BLINKER_HOLD = 2.0       # [s] 自己打方向燈時，以及關掉後這麼久之內，雷達版不判斷 (自己在變換車道)
+R_BLINKER_HOLD = 2.0       # [s] 自己打方向燈時，以及關掉後這麼久之內，雷達版不判斷那一邊的車 (自己在變換車道，新車道的車看起來都像切進來)。
+                           # 另一邊照常判斷: 自己往右換車道，左邊的車只會越離越遠，還會靠過來的就是真的切入 (2027-01-01 21:04:59)
 
 # ***** 一般不用動 *****
 LEAD_PROB = 0.5            # 原本程式認定前車的門檻
@@ -299,7 +300,7 @@ class RadarSideMonitor:
     self.again = False                  # 這一筆判斷為切入的，是剛才亮過紅框的那台車
     self.last: dict[int, tuple[float, float, float, float]] = {}   # 每個目標最後一筆 (時間, 前方距離, 左右距離, 速度)
     self.last_t: float | None = None
-    self.blinker_t = -1e9
+    self.blinker_t = {LEFT: -1e9, RIGHT: -1e9}   # 自己最後一次打左、右方向燈的時間
 
   def _adopt(self, t: float, d: float, off: float, v_lead: float, present: set, taken: set) -> deque | None:
     """
@@ -338,10 +339,11 @@ class RadarSideMonitor:
         return True
     return False
 
-  def _follow_warned(self, t: float, best, seen: dict, lead_id: int, quiet: bool) -> None:
+  def _follow_warned(self, t: float, best, seen: dict, lead_id: int, clear: dict) -> None:
     """跟著剛提醒過的那台車 (雷達換了編號，或換成車身上另一個點也認得)，看它是不是還在旁邊"""
     w = self.warned
-    if w is not None and (t - w["t"] > QUIET_AGAIN + HOLD_WAIT or t - w["seen"] > R_TRACK_GAP or not quiet):
+    if w is not None and (t - w["t"] > QUIET_AGAIN + HOLD_WAIT or t - w["seen"] > R_TRACK_GAP or
+                          not clear[LEFT if w["off"] > 0 else RIGHT]):
       w = None
     same = None
     if w is not None:
@@ -378,11 +380,12 @@ class RadarSideMonitor:
       w["run"] = None
     self.warned = w
 
-  def update(self, t: float, v_ego: float, pts, path, lead_d: float | None, lead_id: int, blinker: bool) -> int:
+  def update(self, t: float, v_ego: float, pts, path, lead_d: float | None, lead_id: int, blinker: bool, blinker_side: int = NONE) -> int:
     """
     pts: 雷達目標 [(編號, 前方距離, 左右位置(左為正), 相對速度, 對方速度, 是否為實測)]
     path: 模型規劃的行進路線 (xs, ys)，ys 右為正；沒有就不判斷
     lead_d / lead_id: 目前前車的距離與雷達編號 (沒有前車: None / -1)
+    blinker: 自己有沒有打方向燈、blinker_side: 打的是哪一邊 (NONE = 不知道或雙黃燈，兩邊都不判斷)
     """
     if self.last_t is not None and not (0 <= t - self.last_t <= DATA_GAP):
       self.hist.clear()
@@ -390,8 +393,9 @@ class RadarSideMonitor:
       self.warned = None
     self.last_t = t
     if blinker:
-      self.blinker_t = t
-    quiet = t - self.blinker_t > R_BLINKER_HOLD
+      for side in ((blinker_side,) if blinker_side in (LEFT, RIGHT) else (LEFT, RIGHT)):
+        self.blinker_t[side] = t
+    clear = {side: t - self.blinker_t[side] > R_BLINKER_HOLD for side in (LEFT, RIGHT)}
     limit = max_dist(v_ego)
 
     self.cand = None
@@ -424,7 +428,7 @@ class RadarSideMonitor:
         while t - h[0][0] > R_WINDOW:
           h.popleft()
 
-        if not quiet or not measured or v_ego <= MIN_SPEED:
+        if not clear[LEFT if off > 0 else RIGHT] or not measured or v_ego <= MIN_SPEED:
           continue
         if not (R_MIN_DIST < d < limit) or not (v_lead >= R_MIN_V_LEAD):
           continue
@@ -462,7 +466,7 @@ class RadarSideMonitor:
         del self.last[tid]
     self.last.update(seen)
     self.offs = offs
-    self._follow_warned(t, best, seen, lead_id, quiet)
+    self._follow_warned(t, best, seen, lead_id, clear)
     if best is None:
       return NONE
     self.cand = {"id": int(best[0]), "d": float(best[1]), "off": float(best[2]), "lv": float(best[3]), "mv": float(best[4])}

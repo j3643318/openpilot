@@ -242,6 +242,23 @@ class TestRadarSideMonitor:
     assert sides(run(lambda t: mover(t, v_lead=16.0), 8.0)) == {NONE}
     assert sides(run(lambda t: mover(t, v_lead=16.0, d=8.0), 8.0)) == {NONE, LEFT}   # but not when it is right in front of the bumper
 
+  def test_own_blinker_leaves_the_other_side(self):
+    def alerts(side, off_at=99.0, flip=False):
+      m = RadarSideMonitor()
+      out = set()
+      for i in range(int(8.0 / DT)):
+        t = i * DT
+        pts = [(tid, d, -y, vr, vl, ok) for tid, d, y, vr, vl, ok in mover(t)] if flip else mover(t)
+        out.add(m.update(t, 10.0, pts, STRAIGHT, None, -1, t < off_at, side))
+      return out - {NONE}
+    here = alerts(NONE, 0.0)
+    assert len(here) == 1
+    here = here.pop()
+    other = LEFT if here == RIGHT else RIGHT
+    assert alerts(here) == set() and alerts(NONE) == set()          # the side we move to, hazard lights
+    assert alerts(other) == {here}                                  # a car from behind our back comes over as well
+    assert alerts(other, flip=True) == set() and alerts(here, flip=True) == {other}
+
   def test_own_blinker(self):
     assert sides(run(mover, 8.0, blinker=lambda t: True)) == {NONE}
     # blinker switched off at t=3: stays quiet for R_BLINKER_HOLD, the car is in front by then

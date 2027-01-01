@@ -11,11 +11,12 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL, Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.simple_kalman import KF1D
-from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, RadarSideMonitor, NONE, LEFT, RIGHT
+from openpilot.selfdrive.controls.lib.cut_in_monitor import CutInMonitor, RadarSideMonitor, NONE, LEFT, RIGHT, R_BLINKER_HOLD
 from openpilot.selfdrive.controls.lib.cut_in_recorder import CutInRecorder
 from openpilot.selfdrive.controls.lib.drive_stats import DriveStats
 from openpilot.selfdrive.controls.lib.long_recorder import LongRecorder
 from openpilot.selfdrive.controls.lib.lead_depart_monitor import LeadDepartMonitor
+from openpilot.selfdrive.controls.lib.path_lead import PathLead
 from openpilot.selfdrive.controls.lib.radar_health_monitor import RadarHealthMonitor
 from openpilot.selfdrive.controls.lib.traffic_light_monitor import TrafficLightMonitor
 
@@ -223,6 +224,9 @@ class RadarD:
     self.cut_in_radar_ok = True
     self.cut_in_recorder = CutInRecorder()   # keeps a small record of every cut-in alert, shown on the device's web page
     self.cut_in_cfg: dict[str, Any] = {}
+    # a car the radar sees in the middle of our path before the camera has picked it becomes leadTwo
+    self.path_lead = PathLead()
+    self.path_lead_enabled = params.get_bool("RadarPathLead")
 
     # chime when the stopped car in front drives off
     self.lead_depart_enabled = params.get_bool("LeadDepartAlert")
@@ -387,6 +391,7 @@ class RadarD:
         self.cut_in_brake = brake_setting and self.params.get_bool("CutInBrakeOn")
         self.cut_in_enabled = brake_setting or self.params.get_bool("CutInAlert") or self.params.get_bool("CutInSound")
         self.lead_depart_enabled = self.params.get_bool("LeadDepartAlert")
+        self.path_lead_enabled = self.params.get_bool("RadarPathLead")
         brake_kph = cut_in_speed(self.params)
         self.cut_in_monitor.set_speed(brake_kph)
         self.cut_in_cfg = {"alert": self.params.get_bool("CutInAlert"), "sound": self.params.get_bool("CutInSound"),
@@ -405,11 +410,11 @@ class RadarD:
       if self.light_monitor is not None and self.ready:
         self.update_lights(sm)
 
-      if self.cut_in_enabled and self.ready:
+      if (self.cut_in_enabled or self.path_lead_enabled) and self.ready:
         preds = [(l.prob, l.x[0], l.y[0]) if len(l.x) and len(l.y) else (0., 0., 0.) for l in leads_v3]
 
         # Radar version. The camera model only recognises a car once it is almost straight ahead, so also watch the radar
-        # points next to our path. This only lights the frame and plays the sound: it never changes leadOne/leadTwo.
+        # points next to our path. This only lights the frame and plays the sound.
         # Any error just switches this check off.
         radar_side = waiting = NONE
         again = False
@@ -420,14 +425,28 @@ class RadarD:
             pos = sm['modelV2'].position
             path = (list(pos.x), list(pos.y)) if len(pos.x) > 1 and len(pos.x) == len(pos.y) else None
             lead_one = self.radar_state.leadOne
-            blinker = bool(sm['carState'].leftBlinker or sm['carState'].rightBlinker)
+            left, right = bool(sm['carState'].leftBlinker), bool(sm['carState'].rightBlinker)
+            blinker = left or right
             radar_side = self.cut_in_radar.update(
               self.current_time, self.v_ego,
               [(tid, tr.dRel, tr.yRel, tr.vRel, tr.vLead, tr.measured) for tid, tr in self.tracks.items()], path,
               lead_one.dRel if lead_one.status else None,
-              lead_one.radarTrackId if lead_one.status and lead_one.radar else -1, blinker)
+              lead_one.radarTrackId if lead_one.status and lead_one.radar else -1, blinker,
+              NONE if left == right else LEFT if left else RIGHT)
             waiting, again = self.cut_in_radar.waiting, self.cut_in_radar.again
             offs = self.cut_in_radar.offs
+
+            # A car that drives in the middle of our path, closer than the lead the camera has picked: the camera is still on the car
+            # behind it, or has the distance wrong. Keep the distance to it already now, as the second lead. leadOne is not touched.
+            tid = -1
+            if self.path_lead_enabled:
+              tid = self.path_lead.update(self.current_time, self.v_ego, steer_deg, self.tracks, offs, self.cut_in_radar.hist,
+                                          lead_one.dRel if lead_one.status else None,
+                                          lead_one.radarTrackId if lead_one.status and lead_one.radar else -1,
+                                          self.current_time - max(self.cut_in_radar.blinker_t.values()) <= R_BLINKER_HOLD)
+            if tid >= 0 and (not self.radar_state.leadTwo.status or self.tracks[tid].dRel < self.radar_state.leadTwo.dRel):
+              self.radar_state.leadTwo = self.tracks[tid].get_RadarState()
+
             radar_info.update(path=path is not None, blinker=blinker, cand=self.cut_in_radar.cand, hist=self.cut_in_radar.hist,
                               pts=[(tid, tr.dRel, offs[tid], tr.vLead) for tid, tr in self.tracks.items() if tid in offs])
           except Exception:
@@ -436,6 +455,8 @@ class RadarD:
             radar_side = waiting = NONE
             radar_info = {"n": len(self.tracks), "ok": False, "steer": steer_deg}
 
+        if not self.cut_in_enabled:
+          return
         side = self.cut_in_monitor.update(self.current_time, self.v_ego, preds, radar_side, steer_deg, waiting, again)
         self.radar_state.cutInLeft = side == LEFT
         self.radar_state.cutInRight = side == RIGHT
@@ -481,7 +502,7 @@ def main() -> None:
     params = Params()
 
     def stats_cfg() -> dict:
-      return {"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"), "塞車緩和": params.get_bool("JamSmooth"), "實驗模式": params.get_bool("ExperimentalMode"),
+      return {"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"), "塞車緩和": params.get_bool("JamSmooth"), "雷達先認前車": params.get_bool("RadarPathLead"), "實驗模式": params.get_bool("ExperimentalMode"),
               "加速模式": {0: "Sport", 1: "普通", 2: "Eco", 3: "預設"}.get(params.get("AccelPersonality"), "預設"),
               "跟車距離": {0: "1格", 1: "2格", 2: "3格"}.get(params.get("LongitudinalPersonality"), "?")}
     from opendbc.car.toyota.values import ToyotaFlags
@@ -490,6 +511,7 @@ def main() -> None:
     RD.stats_sm = messaging.SubMaster(['carControl', 'controlsState', 'carOutput'])
     if RD.radar_health is not None:
       RD.drive_stats.d["radar"] = RD.radar_health.stats
+    RD.drive_stats.d["path_lead"] = RD.path_lead.events
   except Exception:
     cloudlog.exception("T.O.P drive stats could not start")
     RD.drive_stats = None

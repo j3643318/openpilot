@@ -1401,6 +1401,14 @@ Data</source>
         <translation>塞車走走停停時加速放緩，不會衝上去又急煞，會跟著車陣的平均速度走。只限制加速，煞車和跟車距離設定都不變。停紅燈後起步、車流恢復正常時不會作用。跟前車的距離有時會短暫拉大一點。</translation>
     </message>
     <message>
+        <source>Radar Picks the Car Ahead First</source>
+        <translation>雷達先認前車</translation>
+    </message>
+    <message>
+        <source>Right after a car has cut in, the camera sometimes still looks at the car further ahead. With this on, a moving car that the radar sees in the middle of your path is treated as the car ahead right away, so the distance is kept earlier. It only adds distance, it never makes the car accelerate. Parked cars, oncoming cars and cars in the next lane are ignored.</source>
+        <translation>旁邊的車剛切進來時，鏡頭有時還認著更前面的車。開啟後，雷達一看到有車已經在你的行進路線中間往前走，就先把它當成前車，提早保持距離。只會多保持距離，不會讓車子加速。停著的車、對向車和隔壁車道的車不算。</translation>
+    </message>
+    <message>
         <source>Traffic Light Display</source>
         <translation>紅綠燈顯示（AI 推測）</translation>
     </message>
