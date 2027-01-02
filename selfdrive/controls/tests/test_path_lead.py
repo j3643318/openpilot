@@ -1,3 +1,4 @@
+import os
 from collections import deque
 from types import SimpleNamespace
 
@@ -185,6 +186,20 @@ class TestInRadard:
     out, rd = radar_run({"RadarPathLead"}, cut_in, 4.0, self.camera)
     assert rd.cut_in_radar_ok and any(two["status"] and two["dRel"] < 22 for _, _, two, *_ in out)
     assert not any(a or b for *_, a, b in out)
+
+  def test_off_only_records(self):
+    # default: the car is not affected at all, but the record shows what the rule would have picked
+    out, rd = radar_run({"CutInAlert"}, cut_in, 4.0, self.camera)
+    on, rd_on = radar_run(self.ON, cut_in, 4.0, self.camera)
+    assert not any(two["status"] and two["dRel"] < 30 for _, _, two, *_ in out)
+    assert rd.path_lead.tid >= 0 or rd.path_lead.events
+    same = lambda p: (p.tid, [e[1:] for e in p.events], p.ev is None)       # without the clock time
+    assert same(rd.path_lead) == same(rd_on.path_lead)
+
+  def test_default_is_off(self):
+    import re
+    keys = open(os.path.join(os.path.dirname(radard.__file__), "../../common/params_keys.h")).read()
+    assert re.search(r'"RadarPathLead", \{PERSISTENT, BOOL, "0"\}', keys)
 
   def test_all_off(self):
     out, _ = radar_run(set(), cut_in, 4.0, self.camera)

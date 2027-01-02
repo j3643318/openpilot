@@ -438,13 +438,13 @@ class RadarD:
 
             # A car that drives in the middle of our path, closer than the lead the camera has picked: the camera is still on the car
             # behind it, or has the distance wrong. Keep the distance to it already now, as the second lead. leadOne is not touched.
-            tid = -1
-            if self.path_lead_enabled:
-              tid = self.path_lead.update(self.current_time, self.v_ego, steer_deg, self.tracks, offs, self.cut_in_radar.hist,
-                                          lead_one.dRel if lead_one.status else None,
-                                          lead_one.radarTrackId if lead_one.status and lead_one.radar else -1,
-                                          self.current_time - max(self.cut_in_radar.blinker_t.values()) <= R_BLINKER_HOLD)
-            if tid >= 0 and (not self.radar_state.leadTwo.status or self.tracks[tid].dRel < self.radar_state.leadTwo.dRel):
+            # With the switch off this only goes into the T.O.P record (what it would have picked), so it can be checked against the video.
+            tid = self.path_lead.update(self.current_time, self.v_ego, steer_deg, self.tracks, offs, self.cut_in_radar.hist,
+                                        lead_one.dRel if lead_one.status else None,
+                                        lead_one.radarTrackId if lead_one.status and lead_one.radar else -1,
+                                        self.current_time - max(self.cut_in_radar.blinker_t.values()) <= R_BLINKER_HOLD)
+            closer = tid >= 0 and (not self.radar_state.leadTwo.status or self.tracks[tid].dRel < self.radar_state.leadTwo.dRel)
+            if self.path_lead_enabled and closer:
               self.radar_state.leadTwo = self.tracks[tid].get_RadarState()
 
             radar_info.update(path=path is not None, blinker=blinker, cand=self.cut_in_radar.cand, hist=self.cut_in_radar.hist,
