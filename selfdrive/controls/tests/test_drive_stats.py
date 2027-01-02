@@ -8,10 +8,10 @@ DT = 0.05
 
 def drive(st, secs, t0=0.0, v=lambda t: 20.0, a=lambda t: 0.0, steer=lambda t: 0.0, pressed=lambda t: False, gas=lambda t: False,
           brake=lambda t: False, cruise=lambda t: True, blinker=lambda t: False, lat=lambda t: True, lane=lambda t: (-1.7, 1.7, 0.9, 0.9),
-          lead=lambda t: None):
+          lead=lambda t: None, pers=lambda t: None):
   for i in range(int(secs / DT)):
     t = t0 + i * DT
-    st.update(t, v(t), a(t), steer(t), pressed(t), gas(t), brake(t), cruise(t), blinker(t), lat(t), lane(t), lead=lead(t))
+    st.update(t, v(t), a(t), steer(t), pressed(t), gas(t), brake(t), cruise(t), blinker(t), lat(t), lane(t), lead=lead(t), pers=pers(t))
   return t0 + secs
 
 
@@ -121,6 +121,18 @@ class TestAccelBrake:
     assert abs(own[0] - 30.0) < 0.2 and abs(own[1] / own[0] - 28.9) < 1e-6 and abs(own[2] / own[0] - 13.0) < 1e-6
     assert abs(gas[0] - 20.0) < 0.1 and abs(gas[1] / gas[0] - 22.0) < 1e-6
     assert st.d["fol"][0] == [0.0, 0.0, 0.0] and st.d["fol"][2] == [0.0, 0.0, 0.0]
+
+  def test_distance_setting_changes(self, tmp_path):
+    st = new(tmp_path)
+    t = drive(st, 60.0, pers=lambda t: 2)
+    t = drive(st, 120.0, t, pers=lambda t: 1)                                  # changed on the way
+    t = drive(st, 30.0, t, pers=lambda t: 1, cruise=lambda t: False)
+    t = drive(st, 10.0, t, pers=lambda t: None)                               # setting could not be read
+    t = drive(st, 20.0, t, pers=lambda t: 2)
+    assert [x[1] for x in st.d["pers_log"]] == ["3格", "2格", "3格"]
+    assert [round(x) for x in st.d["pers_t"]] == [0, 120, 80]
+    drive(st, 400.0, t, pers=lambda t: int(t) % 3)                            # the list cannot grow without end
+    assert len(st.d["pers_log"]) == ds.MAX_PERS_LOG
 
   def test_stop_records_the_last_second(self, tmp_path):
     st = new(tmp_path)

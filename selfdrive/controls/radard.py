@@ -256,12 +256,25 @@ class RadarD:
     # T.O.P record: per-drive smoothness numbers (steering and accel/brake). Only adds things up, changes no control.
     # Set up in main(); has its own socket so it never touches the checks of the radar's own inputs.
     self.drive_stats: DriveStats | None = None
+    self.pers_frame = 0
+    self.pers_now: int | None = None
     self.stats_sm: messaging.SubMaster | None = None
     # the seconds around every time the driver steps in, every hard brake and every stop of the system. Set up in main(), record only.
     self.long_recorder: LongRecorder | None = None
 
     # the radar's own status: a notice when its view is blocked (rain, dirt), and a per-drive summary. Never disengages.
     self.radar_health: RadarHealthMonitor | None = RadarHealthMonitor()
+
+  def stats_pers(self) -> int | None:
+    """the following distance setting, read once a second (the steering wheel button changes it)"""
+    self.pers_frame += 1
+    if self.pers_frame % 20 == 1:
+      try:
+        v = self.params.get("LongitudinalPersonality")
+        self.pers_now = int(v) if v is not None else None
+      except Exception:
+        self.pers_now = None
+    return self.pers_now
 
   def update_drive_stats(self, sm: messaging.SubMaster) -> None:
     if self.drive_stats is None or self.stats_sm is None or not sm.seen['carState']:
@@ -286,7 +299,7 @@ class RadarD:
                               hold=bool(cs.brakeholdGovernor), fault=bool(cs.accFaulted), still=bool(cs.standstill), main_on=bool(cs.cruiseState.available),
                               parked=cs.gearShifter in (car.CarState.GearShifter.park, car.CarState.GearShifter.reverse),
                               pitch=math.degrees(ned[1]) if len(ned) == 3 and math.isfinite(ned[1]) else None,
-                              lead=(float(one.dRel), float(one.vLead)) if one is not None and one.status else None)
+                              lead=(float(one.dRel), float(one.vLead)) if one is not None and one.status else None, pers=self.stats_pers())
     except Exception:
       cloudlog.exception("T.O.P drive stats failed, switched off for this drive")
       self.drive_stats = None

@@ -36,6 +36,8 @@ MAX_DRIVES = 12                      # 檔案裡保留最近這麼多趟
 MIN_DRIVE_M = 300.0                  # 開不到這麼遠的不算一趟 (挪車)
 FOLLOW_MIN_V = 5.0                   # [m/s] 跟車距離只在這個車速以上、和前車車速差不到 FOLLOW_DV 時才算 (穩定跟著)
 FOLLOW_DV = 1.0
+PERS_NAMES = ("1格", "2格", "3格")
+MAX_PERS_LOG = 30
 SAVE_EVERY = 30.0                    # [s] 每隔這麼久存一次 (熄火時程序直接被關掉，所以要定時存)
 
 LAT_MIN_V = 20 / 3.6                 # [m/s] 低於這個車速不算方向盤的統計
@@ -139,6 +141,7 @@ class DriveStats:
     self.d: dict = {"id": os.urandom(4).hex(), "start": now_str(), "end": "", "t": 0.0, "m": 0.0, "vmax": 0.0, "lat_t": 0.0, "long_t": 0.0,
                     "steer_fix": 0, "gas_ovr": 0, "brake_ovr": 0, "gas_t": 0.0, "gas_max": 0.0, "hard_brake": 0, "a_min": 0.0, "stops": [], "hold": [], "no_hold": [],
                     "fol": [[0.0, 0.0, 0.0] for _ in BAND_NAMES], "fol_gas": [[0.0, 0.0, 0.0] for _ in BAND_NAMES],
+                    "pers_t": [0.0, 0.0, 0.0], "pers_log": [],
                     "lat": [_lat_band() for _ in BAND_NAMES], "long": [_long_band() for _ in BAND_NAMES], "cfg": self.cfg}
     # 方向盤
     self.lat_block_t = -1e9      # 最後一次「不能算」的時間 (駕駛施力、方向燈、系統沒在轉)
@@ -160,6 +163,7 @@ class DriveStats:
     self.prev_cruise = False
     self.gas_run = 0.0                         # 定速中這一次油門已經踩了幾秒
     self.long_ok = False
+    self.pers: int | None = None               # 目前的跟車距離設定 (0~2)
     self.v_hist: deque = deque(maxlen=400)   # (t, v, a, 系統控制中) 最近 20 秒
     self.stopped = True
     self.brake_hold = brake_hold               # 有沒有開自動煞停維持
@@ -227,7 +231,7 @@ class DriveStats:
              cruise_on: bool, blinker: bool, lat_active: bool, lane: tuple[float, float, float, float] | None,
              track: tuple[float, float, float, bool] | None = None, hold: bool = False, fault: bool = False, still: bool = False,
              main_on: bool = True, parked: bool = False, pitch: float | None = None,
-             lead: tuple[float, float] | None = None) -> None:
+             lead: tuple[float, float] | None = None, pers: int | None = None) -> None:
     """track: 轉向控制器的 (要求的橫向加速度, 實際的橫向加速度, 輸出扭力 -1~1, 是否已到上限)、hold: 自動煞停維持中、fault: 車子回報定速故障、still: 車子停著、
     main_on: ACC 主開關開著、parked: P 檔或 R 檔、pitch: 坡度 (度，正的是上坡)"""
     dt = 0.05 if self.t_prev is None else min(max(t - self.t_prev, 0.0), 0.2)
@@ -242,6 +246,7 @@ class DriveStats:
     self._tracking(t, dt, b, track)
     self._longitudinal(t, dt, b, v, a, gas, brake, cruise_on)
     self._follow(dt, b, v, gas, cruise_on, lead)
+    self._personality(dt, cruise_on, pers)
     self._brake_hold(t, dt, still, gas, brake, cruise_on, hold, fault, pitch)
     self._no_hold(t, dt, still, gas, cruise_on, hold, main_on, parked, pitch)
 
@@ -366,6 +371,17 @@ class DriveStats:
         self.d["hold"].append(rec)
         self.hold_end = (t, rec)
 
+  def _personality(self, dt, cruise_on, pers) -> None:
+    """跟車距離設定: 定速中各用了幾秒，以及每一次改變的時間 (按方向盤上的車距鍵會改；改了畫面只有右下角的格子會變)"""
+    if pers is None or not 0 <= pers <= 2:
+      return
+    if pers != self.pers:
+      if len(self.d["pers_log"]) < MAX_PERS_LOG:
+        self.d["pers_log"].append([datetime.now(LOCAL_TZ).strftime("%H:%M:%S"), PERS_NAMES[pers]])
+      self.pers = pers
+    if cruise_on:
+      self.d["pers_t"][pers] += dt
+
   def _follow(self, dt, b, v, gas, cruise_on, lead) -> None:
     """lead: (離前車幾公尺, 前車車速)。穩定跟車時的距離: 系統自己控制的 (fol) 和定速中踩著油門的 (fol_gas) 分開記"""
     if lead is None or v < FOLLOW_MIN_V or abs(lead[1] - v) > FOLLOW_DV or not (0.0 < lead[0] < 150.0):
@@ -446,6 +462,7 @@ class DriveStats:
 # 使用者不看這一段，數字由 Claude 判讀，所以頁面上只放原始數字 (一趟一行) 和欄位說明
 LEGEND = ("欄位: t 秒、m 公尺、vmax km/h、lat_t 系統轉方向盤秒數、long_t 系統控制油門煞車秒數、steer_fix 駕駛出手修正方向盤次數、"
           "gas_ovr/brake_ovr 駕駛踩油門/煞車介入次數、gas_t/gas_max 定速中油門踩著的總秒數/最長一次的秒數 (踩著時系統不會煞車)、"
+          "pers_t 定速中跟車距離設定在 1格/2格/3格 各幾秒、pers_log 設定每次改變 [時間, 改成幾格] (第一筆是出發時的設定)、"
           "fol/fol_gas 穩定跟車 (和前車車速差不到 3.6 km/h) 各三段車速的 [秒數, 距離x秒, 車速(m/s)x秒]，fol 是系統自己控制、fol_gas 是定速中踩著油門 (平均距離 = 第2個/第1個，3 格應該是 1.8x車速+5.5)、"
           "hard_brake 減速超過 2.0 次數、a_min 最大減速、stops 每次停車 [停住前1秒平均減速, 前2秒最大減速]；"
           "hold 每次自動煞停維持 [開始時間, 撐了幾秒, 其中腳踩煞車幾秒, 怎麼結束 (gas 踩油門、cc 開定速、roll 沒踩油門車子卻動了、off 其他), 有沒有跳故障, 坡度 (度，正的是上坡)]；"
