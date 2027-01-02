@@ -34,6 +34,8 @@ BANDS_KPH = (40.0, 70.0)             # 車速分三段: 40 以下、40~70、70 �
 BAND_NAMES = ("40以下", "40到70", "70以上")
 MAX_DRIVES = 12                      # 檔案裡保留最近這麼多趟
 MIN_DRIVE_M = 300.0                  # 開不到這麼遠的不算一趟 (挪車)
+FOLLOW_MIN_V = 5.0                   # [m/s] 跟車距離只在這個車速以上、和前車車速差不到 FOLLOW_DV 時才算 (穩定跟著)
+FOLLOW_DV = 1.0
 SAVE_EVERY = 30.0                    # [s] 每隔這麼久存一次 (熄火時程序直接被關掉，所以要定時存)
 
 LAT_MIN_V = 20 / 3.6                 # [m/s] 低於這個車速不算方向盤的統計
@@ -135,7 +137,8 @@ class DriveStats:
     self.t_prev: float | None = None
     self.t_save = 0.0
     self.d: dict = {"id": os.urandom(4).hex(), "start": now_str(), "end": "", "t": 0.0, "m": 0.0, "vmax": 0.0, "lat_t": 0.0, "long_t": 0.0,
-                    "steer_fix": 0, "gas_ovr": 0, "brake_ovr": 0, "hard_brake": 0, "a_min": 0.0, "stops": [], "hold": [], "no_hold": [],
+                    "steer_fix": 0, "gas_ovr": 0, "brake_ovr": 0, "gas_t": 0.0, "gas_max": 0.0, "hard_brake": 0, "a_min": 0.0, "stops": [], "hold": [], "no_hold": [],
+                    "fol": [[0.0, 0.0, 0.0] for _ in BAND_NAMES], "fol_gas": [[0.0, 0.0, 0.0] for _ in BAND_NAMES],
                     "lat": [_lat_band() for _ in BAND_NAMES], "long": [_long_band() for _ in BAND_NAMES], "cfg": self.cfg}
     # 方向盤
     self.lat_block_t = -1e9      # 最後一次「不能算」的時間 (駕駛施力、方向燈、系統沒在轉)
@@ -155,6 +158,8 @@ class DriveStats:
     self.prev_gas = False
     self.prev_brake = False
     self.prev_cruise = False
+    self.gas_run = 0.0                         # 定速中這一次油門已經踩了幾秒
+    self.long_ok = False
     self.v_hist: deque = deque(maxlen=400)   # (t, v, a, 系統控制中) 最近 20 秒
     self.stopped = True
     self.brake_hold = brake_hold               # 有沒有開自動煞停維持
@@ -221,7 +226,8 @@ class DriveStats:
   def update(self, t: float, v: float, a: float, steer_deg: float, steer_pressed: bool, gas: bool, brake: bool,
              cruise_on: bool, blinker: bool, lat_active: bool, lane: tuple[float, float, float, float] | None,
              track: tuple[float, float, float, bool] | None = None, hold: bool = False, fault: bool = False, still: bool = False,
-             main_on: bool = True, parked: bool = False, pitch: float | None = None) -> None:
+             main_on: bool = True, parked: bool = False, pitch: float | None = None,
+             lead: tuple[float, float] | None = None) -> None:
     """track: 轉向控制器的 (要求的橫向加速度, 實際的橫向加速度, 輸出扭力 -1~1, 是否已到上限)、hold: 自動煞停維持中、fault: 車子回報定速故障、still: 車子停著、
     main_on: ACC 主開關開著、parked: P 檔或 R 檔、pitch: 坡度 (度，正的是上坡)"""
     dt = 0.05 if self.t_prev is None else min(max(t - self.t_prev, 0.0), 0.2)
@@ -235,6 +241,7 @@ class DriveStats:
     self._lateral(t, dt, b, v, steer_deg, steer_pressed, blinker, lat_active, lane)
     self._tracking(t, dt, b, track)
     self._longitudinal(t, dt, b, v, a, gas, brake, cruise_on)
+    self._follow(dt, b, v, gas, cruise_on, lead)
     self._brake_hold(t, dt, still, gas, brake, cruise_on, hold, fault, pitch)
     self._no_hold(t, dt, still, gas, cruise_on, hold, main_on, parked, pitch)
 
@@ -359,8 +366,25 @@ class DriveStats:
         self.d["hold"].append(rec)
         self.hold_end = (t, rec)
 
+  def _follow(self, dt, b, v, gas, cruise_on, lead) -> None:
+    """lead: (離前車幾公尺, 前車車速)。穩定跟車時的距離: 系統自己控制的 (fol) 和定速中踩著油門的 (fol_gas) 分開記"""
+    if lead is None or v < FOLLOW_MIN_V or abs(lead[1] - v) > FOLLOW_DV or not (0.0 < lead[0] < 150.0):
+      return
+    s = self.d["fol"][b] if self.long_ok else (self.d["fol_gas"][b] if gas and cruise_on else None)
+    if s is not None:
+      s[0] += dt
+      s[1] += lead[0] * dt
+      s[2] += v * dt
+
   def _longitudinal(self, t, dt, b, v, a, gas, brake, cruise_on) -> None:
     d = self.d
+    # 定速中油門踩著的總秒數和最長的一次 (踩著的時候系統不會煞車)
+    if gas and cruise_on:
+      self.gas_run += dt
+      d["gas_t"] += dt
+      d["gas_max"] = max(d["gas_max"], self.gas_run)
+    else:
+      self.gas_run = 0.0
     # 駕駛介入: 系統控制中踩油門；系統控制中踩煞車 (踩下去系統就退出，所以看前一筆)
     if gas and not self.prev_gas and cruise_on:
       d["gas_ovr"] += 1
@@ -372,6 +396,7 @@ class DriveStats:
     if not ctrl:
       self.long_block_t = t
     ok = t - self.long_block_t >= LONG_SETTLE
+    self.long_ok = ok
     self.v_hist.append((t, v, a, ok))
 
     # 停車: 系統控制下從行進到停住，記停住前最後 1 秒的平均減速
@@ -420,7 +445,9 @@ class DriveStats:
 # ---- 記錄頁 ----
 # 使用者不看這一段，數字由 Claude 判讀，所以頁面上只放原始數字 (一趟一行) 和欄位說明
 LEGEND = ("欄位: t 秒、m 公尺、vmax km/h、lat_t 系統轉方向盤秒數、long_t 系統控制油門煞車秒數、steer_fix 駕駛出手修正方向盤次數、"
-          "gas_ovr/brake_ovr 駕駛踩油門/煞車介入次數、hard_brake 減速超過 2.0 次數、a_min 最大減速、stops 每次停車 [停住前1秒平均減速, 前2秒最大減速]；"
+          "gas_ovr/brake_ovr 駕駛踩油門/煞車介入次數、gas_t/gas_max 定速中油門踩著的總秒數/最長一次的秒數 (踩著時系統不會煞車)、"
+          "fol/fol_gas 穩定跟車 (和前車車速差不到 3.6 km/h) 各三段車速的 [秒數, 距離x秒, 車速(m/s)x秒]，fol 是系統自己控制、fol_gas 是定速中踩著油門 (平均距離 = 第2個/第1個，3 格應該是 1.8x車速+5.5)、"
+          "hard_brake 減速超過 2.0 次數、a_min 最大減速、stops 每次停車 [停住前1秒平均減速, 前2秒最大減速]；"
           "hold 每次自動煞停維持 [開始時間, 撐了幾秒, 其中腳踩煞車幾秒, 怎麼結束 (gas 踩油門、cc 開定速、roll 沒踩油門車子卻動了、off 其他), 有沒有跳故障, 坡度 (度，正的是上坡)]；"
           "no_hold 停住 3 秒以上煞停維持卻沒有啟動 [開始時間, 停了幾秒, 原因 (main ACC 主開關關著、gear 在 P 或 R 檔、gas 踩著油門、slope 其他條件都符合，應該是下坡太陡), 坡度]；"
           "lat/long 各三段車速 (40以下、40到70、70以上)。lat: t/m 有效秒數/公尺、st_t 直線秒數、rev 直線時方向盤來回次數 (0.5 度)、"

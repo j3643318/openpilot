@@ -279,12 +279,14 @@ class RadarD:
         if ts.active:
           track = (float(ts.desiredLateralAccel), float(ts.actualLateralAccel), float(ts.output), bool(ts.saturated))
       ned = self.stats_sm['carControl'].orientationNED
+      one = self.radar_state.leadOne if self.radar_state is not None else None       # from the previous frame, good enough for an average
       self.drive_stats.update(self.current_time, float(cs.vEgo), float(cs.aEgo), float(cs.steeringAngleDeg), bool(cs.steeringPressed),
                               bool(cs.gasPressed), bool(cs.brakePressed), bool(cs.cruiseState.enabled),
                               bool(cs.leftBlinker or cs.rightBlinker), bool(self.stats_sm['carControl'].latActive), lane, track,
                               hold=bool(cs.brakeholdGovernor), fault=bool(cs.accFaulted), still=bool(cs.standstill), main_on=bool(cs.cruiseState.available),
                               parked=cs.gearShifter in (car.CarState.GearShifter.park, car.CarState.GearShifter.reverse),
-                              pitch=math.degrees(ned[1]) if len(ned) == 3 and math.isfinite(ned[1]) else None)
+                              pitch=math.degrees(ned[1]) if len(ned) == 3 and math.isfinite(ned[1]) else None,
+                              lead=(float(one.dRel), float(one.vLead)) if one is not None and one.status else None)
     except Exception:
       cloudlog.exception("T.O.P drive stats failed, switched off for this drive")
       self.drive_stats = None
@@ -503,7 +505,7 @@ def main() -> None:
 
     def stats_cfg() -> dict:
       return {"NNFF": params.get_bool("NNFF"), "平滑煞停": params.get_bool("SmoothStops"), "塞車緩和": params.get_bool("JamSmooth"), "雷達先認前車": params.get_bool("RadarPathLead"), "急煞快反應": params.get_bool("QuickLeadBrake"),
-              "實驗模式": params.get_bool("ExperimentalMode"),
+              "實驗模式": params.get_bool("ExperimentalMode"), "ToyotaTune": params.get_bool("ToyotaTune"), "動態跟車": params.get_bool("Dynamic_Follow"),
               "加速模式": {0: "Sport", 1: "普通", 2: "Eco", 3: "預設"}.get(params.get("AccelPersonality"), "預設"),
               "跟車距離": {0: "1格", 1: "2格", 2: "3格"}.get(params.get("LongitudinalPersonality"), "?")}
     from opendbc.car.toyota.values import ToyotaFlags

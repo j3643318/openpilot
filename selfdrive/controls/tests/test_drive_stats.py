@@ -7,10 +7,11 @@ DT = 0.05
 
 
 def drive(st, secs, t0=0.0, v=lambda t: 20.0, a=lambda t: 0.0, steer=lambda t: 0.0, pressed=lambda t: False, gas=lambda t: False,
-          brake=lambda t: False, cruise=lambda t: True, blinker=lambda t: False, lat=lambda t: True, lane=lambda t: (-1.7, 1.7, 0.9, 0.9)):
+          brake=lambda t: False, cruise=lambda t: True, blinker=lambda t: False, lat=lambda t: True, lane=lambda t: (-1.7, 1.7, 0.9, 0.9),
+          lead=lambda t: None):
   for i in range(int(secs / DT)):
     t = t0 + i * DT
-    st.update(t, v(t), a(t), steer(t), pressed(t), gas(t), brake(t), cruise(t), blinker(t), lat(t), lane(t))
+    st.update(t, v(t), a(t), steer(t), pressed(t), gas(t), brake(t), cruise(t), blinker(t), lat(t), lane(t), lead=lead(t))
   return t0 + secs
 
 
@@ -96,6 +97,30 @@ class TestAccelBrake:
     t = drive(st, 0.05, t)
     drive(st, 3.0, t, brake=lambda t: True, cruise=lambda t: False)            # brake press drops out of cruise at once
     assert st.d["brake_ovr"] == 1
+
+  def test_gas_held_time(self, tmp_path):
+    st = new(tmp_path)
+    t = drive(st, 10.0)
+    t = drive(st, 40.0, t, gas=lambda t: True)                                 # one long press counts once, its length is kept
+    t = drive(st, 5.0, t)
+    t = drive(st, 3.0, t, gas=lambda t: True)
+    t = drive(st, 8.0, t, gas=lambda t: True, cruise=lambda t: False)          # cruise off: not an override
+    assert st.d["gas_ovr"] == 2
+    assert abs(st.d["gas_t"] - 43.0) < 0.2 and abs(st.d["gas_max"] - 40.0) < 0.1
+
+  def test_following_distance(self, tmp_path):
+    st = new(tmp_path)
+    kw = dict(v=lambda t: 13.0)
+    t = drive(st, 30.0, lead=lambda t: (28.9, 13.2), **kw)                     # system keeps 28.9 m at 47 km/h
+    t = drive(st, 20.0, t, gas=lambda t: True, lead=lambda t: (22.0, 13.0), **kw)   # driver's foot keeps 22 m
+    t = drive(st, 10.0, t, lead=lambda t: (15.0, 9.0), **kw)                   # closing in fast: not steady
+    t = drive(st, 10.0, t, lead=lambda t: None, **kw)
+    t = drive(st, 10.0, t, cruise=lambda t: False, lead=lambda t: (20.0, 13.0), **kw)
+    t = drive(st, 10.0, t, v=lambda t: 3.0, lead=lambda t: (8.0, 3.0))         # crawling
+    own, gas = st.d["fol"][1], st.d["fol_gas"][1]
+    assert abs(own[0] - 30.0) < 0.2 and abs(own[1] / own[0] - 28.9) < 1e-6 and abs(own[2] / own[0] - 13.0) < 1e-6
+    assert abs(gas[0] - 20.0) < 0.1 and abs(gas[1] / gas[0] - 22.0) < 1e-6
+    assert st.d["fol"][0] == [0.0, 0.0, 0.0] and st.d["fol"][2] == [0.0, 0.0, 0.0]
 
   def test_stop_records_the_last_second(self, tmp_path):
     st = new(tmp_path)
